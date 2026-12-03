@@ -1,0 +1,493 @@
+'use strict';
+
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { db } = require('./db');
+const { seedDemo } = require('./seed');
+const domain = require('./domain');
+
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const MAX_BODY = 1024 * 1024;
+
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Content-Security-Policy': [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data:",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'"
+  ].join('; ')
+};
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+  '.webmanifest': 'application/manifest+json'
+};
+
+function sendJson(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    ...SECURITY_HEADERS,
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store'
+  });
+  res.end(body);
+}
+
+function sendError(res, status, message) {
+  sendJson(res, status, { error: message });
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > MAX_BODY) {
+        const err = new Error('Request body is too large.');
+        err.status = 413;
+        reject(err);
+        req.destroy();
+        return;
+      }
+      raw += chunk;
+    });
+    req.on('end', () => {
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        const err = new Error('Request body must be valid JSON.');
+        err.status = 400;
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function serveStatic(res, pathname) {
+  let relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+  try {
+    relative = decodeURIComponent(relative);
+  } catch {
+    res.writeHead(400, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
+    res.end('Bad path');
+    return;
+  }
+  const filePath = path.resolve(PUBLIC_DIR, relative);
+  if (!filePath.startsWith(path.resolve(PUBLIC_DIR) + path.sep) && filePath !== path.join(path.resolve(PUBLIC_DIR), 'index.html')) {
+    res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
+    res.end('Forbidden');
+    return;
+  }
+  fs.readFile(filePath, (err, data) => {
+    if (err) {
+      if (err.code === 'ENOENT') {
+        // SPA fallback for extensionless paths
+        if (!path.extname(relative)) return serveStatic(res, '/');
+        res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not found');
+        return;
+      }
+      res.writeHead(500, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
+      res.end('Server error');
+      return;
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, {
+      ...SECURITY_HEADERS,
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Content-Length': data.length,
+      'Cache-Control': ['.html', '.js', '.css'].includes(ext) ? 'no-store' : 'public, max-age=3600'
+    });
+    res.end(data);
+  });
+}
+
+function viewFor(tournament, viewer = 'host', teamId = null) {
+  return domain.buildView(tournament, { viewer, teamId });
+}
+
+function getHostTeam(req, teamId) {
+  const tournament = domain.requireHost(req);
+  const team = db.prepare('SELECT * FROM teams WHERE id = ? AND tournament_id = ?').get(teamId, tournament.id);
+  if (!team) throw domain.httpError(404, 'Team not found.');
+  return { tournament, team };
+}
+
+function getHostMatch(req, matchId) {
+  const tournament = domain.requireHost(req);
+  const match = db.prepare('SELECT * FROM matches WHERE id = ? AND tournament_id = ?').get(matchId, tournament.id);
+  if (!match) throw domain.httpError(404, 'Match not found.');
+  return { tournament, match };
+}
+
+function updateTournamentSettings(tournament, body) {
+  const name = body.name !== undefined ? String(body.name || '').trim() : tournament.name;
+  if (name.length < 2) throw domain.httpError(400, 'Give the tournament a name.');
+  if (name.length > 80) throw domain.httpError(400, 'Tournament name is too long.');
+  const format = body.format !== undefined
+    ? (body.format === 'knockout' ? 'knockout' : 'groups_knockout')
+    : tournament.format;
+  const statuses = ['draft', 'registration', 'group_stage', 'knockout', 'completed'];
+  const status = body.status !== undefined && statuses.includes(body.status) ? body.status : tournament.status;
+  const groupCount = body.groupCount !== undefined ? Number(body.groupCount) : tournament.group_count;
+  if (!Number.isInteger(groupCount) || groupCount < 1 || groupCount > 8) throw domain.httpError(400, 'Group count must be between 1 and 8.');
+  const qualifiers = body.qualifiersPerGroup !== undefined ? Number(body.qualifiersPerGroup) : tournament.qualifiers_per_group;
+  if (!Number.isInteger(qualifiers) || qualifiers < 1 || qualifiers > 8) throw domain.httpError(400, 'Qualifiers per group must be between 1 and 8.');
+  const win = body.pointsWin !== undefined ? Number(body.pointsWin) : tournament.points_win;
+  const draw = body.pointsDraw !== undefined ? Number(body.pointsDraw) : tournament.points_draw;
+  const loss = body.pointsLoss !== undefined ? Number(body.pointsLoss) : tournament.points_loss;
+  for (const [label, value] of [['Win points', win], ['Draw points', draw], ['Loss points', loss]]) {
+    if (!Number.isInteger(value) || value < 0 || value > 20) throw domain.httpError(400, `${label} must be between 0 and 20.`);
+  }
+
+  db.prepare(`
+    UPDATE tournaments SET name = ?, format = ?, status = ?, group_count = ?, qualifiers_per_group = ?,
+      points_win = ?, points_draw = ?, points_loss = ?, updated_at = ?
+    WHERE id = ?
+  `).run(name, format, status, groupCount, qualifiers, win, draw, loss, domain.nowISO(), tournament.id);
+  return domain.getTournamentById(tournament.id);
+}
+
+async function handleApi(req, res, url) {
+  const method = req.method;
+  const pathname = url.pathname;
+
+  // --- Public: create tournament ---
+  if (pathname === '/api/tournaments' && method === 'POST') {
+    const body = await readBody(req);
+    const created = domain.createTournament({ name: body.name, format: body.format });
+    return sendJson(res, 201, {
+      hostCode: created.hostCode,
+      publicCode: created.publicCode,
+      tournament: viewFor(created.tournament, 'host')
+    });
+  }
+
+  // --- Public: view tournament by public code ---
+  let m = pathname.match(/^\/api\/tournaments\/([A-Za-z0-9-]+)$/);
+  if (m && method === 'GET') {
+    const tournament = domain.getTournamentByPublicCode(m[1]);
+    if (!tournament) return sendError(res, 404, 'No tournament matches that public code.');
+    return sendJson(res, 200, viewFor(tournament, 'public'));
+  }
+
+  // --- Public: captain joins with tournament code ---
+  if (pathname === '/api/teams/join' && method === 'POST') {
+    const body = await readBody(req);
+    const result = domain.joinTeam({
+      publicCode: body.publicCode,
+      teamName: body.teamName,
+      captainName: body.captainName,
+      captainPhone: body.captainPhone,
+      players: body.players
+    });
+    return sendJson(res, 201, {
+      team: { id: result.team.id, name: result.team.name, code: result.team.code, status: result.team.status },
+      tournament: { id: result.tournament.id, name: result.tournament.name, publicCode: result.tournament.public_code }
+    });
+  }
+
+  // --- Team dashboard ---
+  m = pathname.match(/^\/api\/team\/([A-Za-z0-9-]+)$/);
+  if (m && method === 'GET') {
+    const team = domain.getTeamByCode(m[1]);
+    if (!team) return sendError(res, 404, 'That team code was not found.');
+    const tournament = domain.getTournamentById(team.tournament_id);
+    if (!tournament) return sendError(res, 404, 'That tournament no longer exists.');
+    const view = viewFor(tournament, 'team', team.id);
+    view.myTeam = domain.serializeTeam({ ...team, players: domain.getPlayers(team.id) }, { teamId: team.id });
+    return sendJson(res, 200, view);
+  }
+
+  if (m && method === 'PATCH') {
+    const team = domain.getTeamByCode(m[1]);
+    if (!team) return sendError(res, 404, 'That team code was not found.');
+    const body = await readBody(req);
+    const captainName = body.captainName !== undefined ? String(body.captainName || '').slice(0, 80) : team.captain_name;
+    const captainPhone = body.captainPhone !== undefined ? String(body.captainPhone || '').slice(0, 30) : team.captain_phone;
+    db.prepare('UPDATE teams SET captain_name = ?, captain_phone = ?, updated_at = ? WHERE id = ?')
+      .run(captainName, captainPhone, domain.nowISO(), team.id);
+    return sendJson(res, 200, { ok: true });
+  }
+
+  m = pathname.match(/^\/api\/team\/([A-Za-z0-9-]+)\/squad$/);
+  if (m && method === 'PUT') {
+    const team = domain.getTeamByCode(m[1]);
+    if (!team) return sendError(res, 404, 'That team code was not found.');
+    const body = await readBody(req);
+    domain.savePlayers(team.id, body.players);
+    db.prepare('UPDATE teams SET updated_at = ? WHERE id = ?').run(domain.nowISO(), team.id);
+    return sendJson(res, 200, {
+      ok: true,
+      players: domain.getPlayers(team.id).map((player) => ({
+        id: player.id,
+        name: player.name,
+        number: player.number,
+        position: player.position || ''
+      }))
+    });
+  }
+
+  // --- Host: dashboard view ---
+  if (pathname === '/api/host/tournament' && method === 'GET') {
+    const tournament = domain.requireHost(req);
+    return sendJson(res, 200, viewFor(tournament, 'host'));
+  }
+
+  if (pathname === '/api/host/tournament' && method === 'PATCH') {
+    const tournament = domain.requireHost(req);
+    const body = await readBody(req);
+    updateTournamentSettings(tournament, body);
+    return sendJson(res, 200, viewFor(domain.getTournamentById(tournament.id), 'host'));
+  }
+
+  if (pathname === '/api/host/tournament' && method === 'DELETE') {
+    const tournament = domain.requireHost(req);
+    const body = await readBody(req);
+    if (String(body.confirm || '') !== 'DELETE') throw domain.httpError(400, 'Type DELETE to confirm.');
+    db.prepare('DELETE FROM tournaments WHERE id = ?').run(tournament.id);
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (pathname === '/api/host/export' && method === 'GET') {
+    const tournament = domain.requireHost(req);
+    const teams = domain.getTeams(tournament.id);
+    const payload = {
+      exportedAt: domain.nowISO(),
+      tournament,
+      teams,
+      venues: domain.getVenues(tournament.id),
+      matches: domain.getMatches(tournament.id),
+      view: viewFor(tournament, 'host')
+    };
+    const body = JSON.stringify(payload, null, 2);
+    res.writeHead(200, {
+      ...SECURITY_HEADERS,
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Disposition': `attachment; filename="${tournament.name.replace(/[^A-Za-z0-9]+/g, '-').toLowerCase()}-backup.json"`,
+      'Cache-Control': 'no-store'
+    });
+    res.end(body);
+    return;
+  }
+
+  // --- Host: teams ---
+  if (pathname === '/api/host/teams' && method === 'POST') {
+    const tournament = domain.requireHost(req);
+    const body = await readBody(req);
+    const name = String(body.name || '').trim();
+    if (name.length < 2) throw domain.httpError(400, 'Enter a team name.');
+    if (name.length > 60) throw domain.httpError(400, 'Team name is too long.');
+    const clash = db.prepare('SELECT 1 FROM teams WHERE tournament_id = ? AND LOWER(name) = LOWER(?)').get(tournament.id, name);
+    if (clash) throw domain.httpError(409, 'A team with that name already exists.');
+    const status = body.status === 'pending' ? 'pending' : 'approved';
+    const group = body.group && domain.GROUP_LETTERS.slice(0, tournament.group_count).includes(body.group) ? body.group : null;
+    const id = domain.uid('team');
+    const now = domain.nowISO();
+    db.prepare(`
+      INSERT INTO teams (id, tournament_id, name, code, captain_name, captain_phone, status, group_name, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, tournament.id, name, domain.uniqueTeamCode(name),
+      String(body.captainName || '').slice(0, 80), String(body.captainPhone || '').slice(0, 30), status, group, now, now);
+    if (Array.isArray(body.players)) domain.savePlayers(id, body.players);
+    domain.touchTournament(tournament.id);
+    return sendJson(res, 201, viewFor(tournament, 'host'));
+  }
+
+  m = pathname.match(/^\/api\/host\/teams\/([A-Za-z0-9_-]+)$/);
+  if (m && method === 'PATCH') {
+    const { tournament, team } = getHostTeam(req, m[1]);
+    const body = await readBody(req);
+    const name = body.name !== undefined ? String(body.name || '').trim() : team.name;
+    if (name.length < 2) throw domain.httpError(400, 'Enter a team name.');
+    if (name.length > 60) throw domain.httpError(400, 'Team name is too long.');
+    const clash = db.prepare('SELECT 1 FROM teams WHERE tournament_id = ? AND LOWER(name) = LOWER(?) AND id != ?').get(tournament.id, name, team.id);
+    if (clash) throw domain.httpError(409, 'Another team already has that name.');
+    const statuses = ['pending', 'approved', 'rejected'];
+    const status = body.status !== undefined && statuses.includes(body.status) ? body.status : team.status;
+    let group = body.group !== undefined ? (body.group || null) : team.group_name;
+    if (group && !domain.GROUP_LETTERS.slice(0, tournament.group_count).includes(group)) group = null;
+    const captainName = body.captainName !== undefined ? String(body.captainName || '').slice(0, 80) : team.captain_name;
+    const captainPhone = body.captainPhone !== undefined ? String(body.captainPhone || '').slice(0, 30) : team.captain_phone;
+    db.prepare(`
+      UPDATE teams SET name = ?, status = ?, group_name = ?, captain_name = ?, captain_phone = ?, updated_at = ? WHERE id = ?
+    `).run(name, status, group, captainName, captainPhone, domain.nowISO(), team.id);
+    if (Array.isArray(body.players)) domain.savePlayers(team.id, body.players);
+    domain.touchTournament(tournament.id);
+    return sendJson(res, 200, viewFor(tournament, 'host'));
+  }
+
+  if (m && method === 'DELETE') {
+    const { tournament, team } = getHostTeam(req, m[1]);
+    db.prepare('DELETE FROM teams WHERE id = ?').run(team.id);
+    domain.touchTournament(tournament.id);
+    return sendJson(res, 200, viewFor(tournament, 'host'));
+  }
+
+  // --- Host: draw & fixtures ---
+  if (pathname === '/api/host/draw-groups' && method === 'POST') {
+    const tournament = domain.requireHost(req);
+    const body = await readBody(req);
+    const result = domain.drawGroups(tournament, body.groupCount, body.qualifiersPerGroup);
+    return sendJson(res, 200, { ...result, view: viewFor(domain.getTournamentById(tournament.id), 'host') });
+  }
+
+  if (pathname === '/api/host/group-fixtures' && method === 'POST') {
+    const tournament = domain.requireHost(req);
+    const result = domain.generateGroupFixtures(tournament);
+    return sendJson(res, 200, { ...result, view: viewFor(domain.getTournamentById(tournament.id), 'host') });
+  }
+
+  // --- Host: knockout ---
+  if (pathname === '/api/host/knockout' && method === 'POST') {
+    const tournament = domain.requireHost(req);
+    const body = await readBody(req);
+    let ids = Array.isArray(body.teamIds) ? body.teamIds : null;
+    if (!ids) {
+      const view = viewFor(tournament, 'host');
+      ids = view.qualifiers.map((entry) => entry.id);
+    }
+    const result = domain.generateKnockout(tournament, ids);
+    return sendJson(res, 200, { ...result, view: viewFor(domain.getTournamentById(tournament.id), 'host') });
+  }
+
+  if (pathname === '/api/host/knockout/reset' && method === 'POST') {
+    const tournament = domain.requireHost(req);
+    db.prepare("DELETE FROM matches WHERE tournament_id = ? AND stage != 'group'").run(tournament.id);
+    const hasGroup = db.prepare("SELECT 1 FROM matches WHERE tournament_id = ? AND stage = 'group' LIMIT 1").get(tournament.id);
+    db.prepare('UPDATE tournaments SET status = ?, updated_at = ? WHERE id = ?')
+      .run(hasGroup ? 'group_stage' : 'registration', domain.nowISO(), tournament.id);
+    return sendJson(res, 200, viewFor(domain.getTournamentById(tournament.id), 'host'));
+  }
+
+  // --- Host: matches ---
+  if (pathname === '/api/host/matches' && method === 'POST') {
+    const tournament = domain.requireHost(req);
+    const body = await readBody(req);
+    domain.createMatch(tournament, body);
+    return sendJson(res, 201, viewFor(tournament, 'host'));
+  }
+
+  m = pathname.match(/^\/api\/host\/matches\/([A-Za-z0-9_-]+)$/);
+  if (m && method === 'PATCH') {
+    const { tournament, match } = getHostMatch(req, m[1]);
+    const body = await readBody(req);
+    domain.updateMatch(tournament, match, body);
+    return sendJson(res, 200, viewFor(tournament, 'host'));
+  }
+
+  if (m && method === 'DELETE') {
+    const { tournament, match } = getHostMatch(req, m[1]);
+    db.prepare('DELETE FROM matches WHERE id = ?').run(match.id);
+    if (match.stage !== 'group') domain.syncKnockout(tournament.id);
+    domain.touchTournament(tournament.id);
+    return sendJson(res, 200, viewFor(tournament, 'host'));
+  }
+
+  // --- Host: auto schedule ---
+  if (pathname === '/api/host/auto-schedule' && method === 'POST') {
+    const tournament = domain.requireHost(req);
+    const body = await readBody(req);
+    const result = domain.autoSchedule(tournament, {
+      startAt: body.startAt,
+      intervalMinutes: body.intervalMinutes,
+      venueIds: body.venueIds
+    });
+    return sendJson(res, 200, { ...result, view: viewFor(tournament, 'host') });
+  }
+
+  // --- Host: venues ---
+  if (pathname === '/api/host/venues' && method === 'POST') {
+    const tournament = domain.requireHost(req);
+    const body = await readBody(req);
+    const name = String(body.name || '').trim();
+    if (name.length < 2) throw domain.httpError(400, 'Enter a venue name.');
+    db.prepare('INSERT INTO venues (id, tournament_id, name, address, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(domain.uid('v'), tournament.id, name, String(body.address || '').slice(0, 160), domain.nowISO());
+    domain.touchTournament(tournament.id);
+    return sendJson(res, 201, viewFor(tournament, 'host'));
+  }
+
+  m = pathname.match(/^\/api\/host\/venues\/([A-Za-z0-9_-]+)$/);
+  if (m && method === 'PATCH') {
+    const tournament = domain.requireHost(req);
+    const venue = db.prepare('SELECT * FROM venues WHERE id = ? AND tournament_id = ?').get(m[1], tournament.id);
+    if (!venue) throw domain.httpError(404, 'Venue not found.');
+    const body = await readBody(req);
+    const name = body.name !== undefined ? String(body.name || '').trim() : venue.name;
+    const address = body.address !== undefined ? String(body.address || '').slice(0, 160) : venue.address;
+    if (name.length < 2) throw domain.httpError(400, 'Enter a venue name.');
+    db.prepare('UPDATE venues SET name = ?, address = ? WHERE id = ?').run(name, address, venue.id);
+    domain.touchTournament(tournament.id);
+    return sendJson(res, 200, viewFor(tournament, 'host'));
+  }
+
+  if (m && method === 'DELETE') {
+    const tournament = domain.requireHost(req);
+    const venue = db.prepare('SELECT * FROM venues WHERE id = ? AND tournament_id = ?').get(m[1], tournament.id);
+    if (!venue) throw domain.httpError(404, 'Venue not found.');
+    db.prepare('DELETE FROM venues WHERE id = ?').run(venue.id);
+    db.prepare('UPDATE matches SET venue_id = NULL WHERE venue_id = ?').run(venue.id);
+    domain.touchTournament(tournament.id);
+    return sendJson(res, 200, viewFor(tournament, 'host'));
+  }
+
+  return sendError(res, 404, 'API route not found.');
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+
+  if (url.pathname === '/health') {
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (url.pathname.startsWith('/api/')) {
+    try {
+      await handleApi(req, res, url);
+      if (!res.writableEnded && !res.headersSent) sendError(res, 404, 'API route not found.');
+    } catch (err) {
+      const status = err.status || 500;
+      if (status >= 500) console.error(`[api] ${req.method} ${url.pathname}`, err);
+      if (!res.writableEnded && !res.headersSent) sendError(res, status, status >= 500 ? 'Something went wrong on the server.' : err.message);
+    }
+    return;
+  }
+
+  serveStatic(res, url.pathname);
+});
+
+seedDemo();
+
+server.listen(PORT, HOST, () => {
+  console.log(`\n  Matchday is running`);
+  console.log(`  Local:   http://localhost:${PORT}`);
+  console.log(`  Demo host code: DEMO-HOST   |   Public code: DEMO-CUP   |   Team code: LIONS\n`);
+});

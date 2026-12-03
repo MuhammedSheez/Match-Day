@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Matchday is a tournament HQ for football hosts: draws, fixtures, venues, live tables, knockout brackets and a private code for every captain.">
+  <meta name="theme-color" content="#060a08">
+  <title>Matchday — Run the tournament, not the group chat</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Sora:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+  <div class="page-glow" aria-hidden="true"></div>
+  <div id="app">
+    <div class="boot">
+      <div class="boot-mark">M</div>
+      <p>Loading Matchday…</p>
+    </div>
+  </div>
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-stack" role="status" aria-live="polite"></div>
+  <script src="/js/core.js" defer></script>
+  <script src="/js/landing.js" defer></script>
+  <script src="/js/host.js" defer></script>
+  <script src="/js/host-sections.js" defer></script>
+  <script src="/js/modals.js" defer></script>
+  <script src="/js/actions.js" defer></script>
+  <script src="/js/team.js" defer></script>
+  <script src="/js/public.js" defer></script>
+  <script src="/js/app.js" defer></script>
+</body>
+</html>
