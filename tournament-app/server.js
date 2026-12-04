@@ -3,7 +3,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { db } = require('./db');
+const { db, ready, persist, storageInfo } = require('./db');
 const { seedDemo } = require('./seed');
 const domain = require('./domain');
 
@@ -151,9 +151,15 @@ function updateTournamentSettings(tournament, body) {
   const name = body.name !== undefined ? String(body.name || '').trim() : tournament.name;
   if (name.length < 2) throw domain.httpError(400, 'Give the tournament a name.');
   if (name.length > 80) throw domain.httpError(400, 'Tournament name is too long.');
-  const format = body.format !== undefined
-    ? (body.format === 'knockout' ? 'knockout' : 'groups_knockout')
+  const format = body.format === 'knockout' || body.format === 'groups_knockout'
+    ? body.format
     : tournament.format;
+  if (format !== tournament.format) {
+    const existing = db.prepare('SELECT COUNT(*) AS count FROM matches WHERE tournament_id = ?').get(tournament.id);
+    if (existing.count > 0) {
+      throw domain.httpError(409, 'The format cannot change after matches exist. Reset the bracket and fixtures first, or create a new tournament.');
+    }
+  }
   const statuses = ['draft', 'registration', 'group_stage', 'knockout', 'completed'];
   const status = body.status !== undefined && statuses.includes(body.status) ? body.status : tournament.status;
   const groupCount = body.groupCount !== undefined ? Number(body.groupCount) : tournament.group_count;
@@ -462,21 +468,53 @@ async function handleApi(req, res, url) {
   return sendError(res, 404, 'API route not found.');
 }
 
+function persistBeforeResponse(res) {
+  const originalEnd = res.end.bind(res);
+  let ending = false;
+  res.end = function endAfterPersist(chunk, encoding, callback) {
+    if (ending) return originalEnd(chunk, encoding, callback);
+    ending = true;
+    const status = Number(res.statusCode || 200);
+    if (status >= 400) return originalEnd(chunk, encoding, callback);
+    let timer = null;
+    const timeout = new Promise((resolve) => { timer = setTimeout(resolve, 10000); });
+    Promise.race([persist(), timeout])
+      .catch((err) => console.error('[storage] Could not save changes.', err))
+      .finally(() => {
+        if (timer) clearTimeout(timer);
+        originalEnd(chunk, encoding, callback);
+      });
+    return res;
+  };
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
 
   if (url.pathname === '/health') {
-    return sendJson(res, 200, { ok: true });
+    return sendJson(res, 200, { ok: true, storage: storageInfo() });
   }
 
   if (url.pathname.startsWith('/api/')) {
+    const mutating = !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
+    if (mutating) persistBeforeResponse(res);
     try {
       await handleApi(req, res, url);
       if (!res.writableEnded && !res.headersSent) sendError(res, 404, 'API route not found.');
     } catch (err) {
       const status = err.status || 500;
       if (status >= 500) console.error(`[api] ${req.method} ${url.pathname}`, err);
-      if (!res.writableEnded && !res.headersSent) sendError(res, status, status >= 500 ? 'Something went wrong on the server.' : err.message);
+      const readOnly = err && (
+        err.code === 'SQLITE_READONLY' ||
+        /readonly|read-only|attempt to write a readonly/i.test(String(err.message || ''))
+      );
+      if (!res.writableEnded && !res.headersSent) {
+        if (readOnly) {
+          sendError(res, 503, 'This deployment cannot save changes because its storage is read-only. See DEPLOYMENT.md to connect a persistent database.');
+        } else {
+          sendError(res, status, status >= 500 ? 'Something went wrong on the server.' : err.message);
+        }
+      }
     }
     return;
   }
@@ -484,10 +522,19 @@ const server = http.createServer(async (req, res) => {
   serveStatic(res, url.pathname);
 });
 
-seedDemo();
-
-server.listen(PORT, HOST, () => {
-  console.log(`\n  Matchday is running`);
-  console.log(`  Local:   http://localhost:${PORT}`);
-  console.log(`  Demo host code: DEMO-HOST   |   Public code: DEMO-CUP   |   Team code: LIONS\n`);
-});
+(async () => {
+  try {
+    await ready();
+    const seeded = seedDemo();
+    if (seeded) await persist();
+    server.listen(PORT, HOST, () => {
+      console.log(`\n  Matchday is running`);
+      console.log(`  Local:   http://localhost:${PORT}`);
+      console.log(`  Storage: ${storageInfo().mode}`);
+      console.log(`  Demo host code: DEMO-HOST   |   Public code: DEMO-CUP   |   Team code: LIONS\n`);
+    });
+  } catch (err) {
+    console.error('Matchday could not start.', err);
+    process.exitCode = 1;
+  }
+})();

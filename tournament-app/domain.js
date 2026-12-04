@@ -373,7 +373,6 @@ function buildView(tournament, opts = {}) {
         return at - bt;
       });
     nextMatch = ownMatches.find((match) => match.status === 'scheduled' || match.status === 'live')
-      || ownMatches[ownMatches.length - 1]
       || null;
   }
 
@@ -453,7 +452,7 @@ function joinTeam({ publicCode, teamName, captainName, captainPhone, players }) 
   db.prepare(`
     INSERT INTO teams (id, tournament_id, name, code, captain_name, captain_phone, status, group_name, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?)
-  `).run(id, tournament.id, cleanName, code, String(captainName || '').trim(), String(captainPhone || '').trim(), now, now);
+  `).run(id, tournament.id, cleanName, code, String(captainName || '').trim().slice(0, 80), String(captainPhone || '').trim().slice(0, 30), now, now);
 
   if (Array.isArray(players)) savePlayers(id, players);
   touchTournament(tournament.id);
@@ -795,7 +794,7 @@ function autoSchedule(tournament, { startAt, intervalMinutes, venueIds }) {
   }
 
   const pending = db.prepare(`
-    SELECT * FROM matches WHERE tournament_id = ? AND kickoff IS NULL
+    SELECT * FROM matches WHERE tournament_id = ? AND kickoff IS NULL AND status != 'bye'
     ORDER BY CASE WHEN stage = 'group' THEN 0 ELSE 1 END, group_name, COALESCE(round, 0),
       COALESCE(bracket_round, 0), COALESCE(bracket_slot, 0), created_at
   `).all(tournament.id);

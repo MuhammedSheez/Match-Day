@@ -2,12 +2,12 @@
 
 A full-stack football tournament HQ. The host creates a tournament, captains register with a public code, submit a squad, and everyone follows fixtures, tables and the bracket with a team code.
 
-Built with **zero npm dependencies**: a Node.js HTTP server, the built-in `node:sqlite` database, and a hash-routed single-page front end.
+Built with a Node.js HTTP server, the built-in `node:sqlite` database, and a hash-routed single-page front end. Local runs need **no npm install**; the Vercel deployment adds `@vercel/blob` only to keep the SQLite snapshot durable across serverless cold starts.
 
 ## Requirements
 
 - Node.js **22.5+** with the built-in `node:sqlite` module (tested on Node 26).
-- Nothing else. No `npm install` step.
+- Nothing else for local use.
 
 ## Run it
 
@@ -30,6 +30,10 @@ node server.js
 ```
 
 The SQLite database is created automatically at `data/matchday.db`. The demo tournament is seeded only when the database has no tournaments.
+
+## Deploy
+
+See [`DEPLOYMENT.md`](DEPLOYMENT.md) for the Vercel setup, the Blob-backed persistence model, and the exact commands to update the **existing** `match-day` project (no new project or domain required).
 
 ## Demo codes
 
@@ -59,8 +63,9 @@ The landing page has one-click buttons for the host, captain and public demo vie
 tournament-app/
 ├── server.js              HTTP server, JSON API, static files
 ├── domain.js              tournament logic, standings, draw, fixtures, bracket
-├── db.js                  SQLite connection, schema, transactions
+├── db.js                  SQLite connection, schema, Vercel Blob snapshots
 ├── seed.js                demo tournament data
+├── DEPLOYMENT.md          Vercel storage and redeploy guide
 ├── data/matchday.db       created on first run
 └── public/
     ├── index.html         SPA shell
@@ -104,9 +109,9 @@ Host (send `x-host-code`):
 ## Notes
 
 - Host codes, team codes and captain phone numbers are never included in public responses.
-- The database uses WAL mode and foreign keys. Use the **Download backup** action in Settings for a JSON snapshot.
+- Locally the database uses WAL mode and foreign keys. On Vercel it uses a single-file journal and saves a snapshot to Vercel Blob after each write. Use the **Download backup** action in Settings for a JSON snapshot.
 - Kickoff times are stored as UTC and displayed in the viewer's local timezone, so a captain in another city sees the correct local kickoff. Schedule matches from the timezone where the tournament is being played.
-- This is an MVP meant to run locally or on a small trusted network. Put it behind HTTPS and a reverse proxy before exposing it to the internet.
+- On Vercel, concurrent writes are last-write-wins. That is fine for a single class or office tournament; see `DEPLOYMENT.md` for the trade-off and the migration path to a transactional database.
 
 ## Credits
 
