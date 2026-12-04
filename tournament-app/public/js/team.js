@@ -44,7 +44,7 @@ function renderTeamLogin(message = '') {
   </div>`;
 }
 
-function teamStatusNotice(team, tournament) {
+function teamStatusNotice(team) {
   if (team.status === 'pending') {
     return `<div class="warning-box" style="margin-bottom:16px">
       ${icon('clock')}<span><strong>Your entry is waiting for approval.</strong> You can still edit your squad below. Your fixtures appear once the host approves ${esc(team.name)}.</span>
@@ -52,7 +52,7 @@ function teamStatusNotice(team, tournament) {
   }
   if (team.status === 'rejected') {
     return `<div class="danger-zone" style="margin-bottom:16px;padding:13px 15px;border:1px solid rgba(255,107,107,.25);border-radius:12px;font-size:.82rem;color:#ffb3b3">
-      <strong>Your entry was not accepted.</strong> Contact ${tournament.name ? 'the host' : 'the host'} if you think this is a mistake.
+      <strong>Your entry was not accepted.</strong> Contact the host if you think this is a mistake.
     </div>`;
   }
   return '';
@@ -61,6 +61,7 @@ function teamStatusNotice(team, tournament) {
 function teamUpcomingMatches(view) {
   const me = view.myTeam;
   return view.matches
+    .filter((match) => match.status !== 'bye')
     .filter((match) => (match.teamA && match.teamA.id === me.id) || (match.teamB && match.teamB.id === me.id))
     .sort((a, b) => {
       const at = a.kickoff ? new Date(a.kickoff).getTime() : Infinity;
@@ -69,7 +70,7 @@ function teamUpcomingMatches(view) {
     });
 }
 
-function nextMatchPanelHTML(match, me, tournament) {
+function nextMatchPanelHTML(match, me) {
   if (!match) {
     return `<section class="next-match">
       <div class="nm-top">
@@ -88,9 +89,13 @@ function nextMatchPanelHTML(match, me, tournament) {
   const away = match.teamB ? match.teamB.name : 'To be decided';
   const kickoff = match.kickoff;
   const canCalendar = Boolean(kickoff);
+  const live = match.status === 'live';
+  const liveScore = live && match.scoreA !== null && match.scoreA !== undefined && match.scoreB !== null && match.scoreB !== undefined
+    ? `${match.scoreA} - ${match.scoreB}`
+    : 'VS';
   return `<section class="next-match">
     <div class="nm-top">
-      <span class="badge group">${icon('calendar')} ${match.status === 'live' ? 'Playing now' : 'Next match'}</span>
+      <span class="badge group">${icon('calendar')} ${live ? 'Playing now' : 'Next match'}</span>
       <div class="row gap-8 wrap">
         <span class="badge">${esc(stageText(match))}</span>
         ${kickoff ? `<span class="countdown">${icon('clock')} <span data-countdown="${esc(kickoff)}">${esc(countdownText(kickoff))}</span></span>` : ''}
@@ -102,7 +107,7 @@ function nextMatchPanelHTML(match, me, tournament) {
         <strong>${esc(home)}</strong>
         <span class="tiny muted-2">${isHome ? 'You' : 'Home'}</span>
       </div>
-      <span class="nm-vs">${match.status === 'live' || match.status === 'finished' ? 'LIVE' : 'VS'}</span>
+      <span class="nm-vs">${esc(liveScore)}</span>
       <div class="nm-team">
         ${avatarHTML(away)}
         <strong>${esc(away)}</strong>
@@ -132,12 +137,23 @@ function teamFixtureRowsHTML(matches, me) {
       : 'vs';
     const hasScore = score !== 'vs';
     const isMe = (match.teamA && match.teamA.id === me.id) || (match.teamB && match.teamB.id === me.id);
+    const hasPens = match.penaltyA !== null && match.penaltyA !== undefined && match.penaltyB !== null && match.penaltyB !== undefined;
+    let outcome = '';
+    if (match.status === 'finished' && isMe) {
+      if (match.winnerId === me.id) outcome = '<span class="tiny accent">Won</span>';
+      else if (!match.winnerId) outcome = '<span class="tiny muted-2">Drew</span>';
+      else outcome = '<span class="tiny" style="color:#ffb3b3">Lost</span>';
+    }
     return `<div class="fixture-row" ${isMe ? 'style="border-color:rgba(201,247,94,.24)"' : ''}>
       <div class="fx-date"><strong>${esc(fmtDate(match.kickoff))}</strong>${esc(fmtTime(match.kickoff))}</div>
       <div class="fx-teams">${esc(home)} <span class="muted-2">vs</span> ${esc(away)}
         <div class="tiny muted-2" style="margin-top:2px">${esc(stageText(match))}${match.venue ? ' · ' + esc(match.venue.name) : ''}</div>
       </div>
-      <div class="fx-score ${hasScore ? '' : 'muted'}">${esc(score)}</div>
+      <div class="fx-score ${hasScore ? '' : 'muted'}">
+        ${esc(score)}
+        ${hasPens ? `<div class="tiny muted-2">${esc(match.penaltyA)}-${esc(match.penaltyB)} pens</div>` : ''}
+        ${outcome}
+      </div>
     </div>`;
   }).join('')}</div>`;
 }
@@ -145,7 +161,7 @@ function teamFixtureRowsHTML(matches, me) {
 function teamSquadPanelHTML(view) {
   const me = view.myTeam;
   const players = me.players || [];
-  return `<section class="panel">
+  return `<section class="panel" id="team-squad">
     <div class="panel-head">
       <div>
         <h2>Your squad</h2>
@@ -256,21 +272,21 @@ function renderTeamDashboard() {
         </div>
       </header>
 
-      ${teamStatusNotice(me, tournament)}
+      ${teamStatusNotice(me)}
 
       <div class="team-layout">
         <div class="stack" style="gap:18px">
-          ${nextMatchPanelHTML(next, me, tournament)}
+          ${nextMatchPanelHTML(next, me)}
 
           <section class="panel" id="team-fixtures">
             <div class="panel-head">
               <div>
                 <h2>Your schedule</h2>
-                <p>Every match for ${esc(me.name)}, with times and pitches.</p>
+                <p>Every upcoming match for ${esc(me.name)}, with times and pitches.</p>
               </div>
-              <span class="badge">${pluralize(ownMatches.length, 'match')}</span>
+              <span class="badge">${pluralize(upcoming.length, 'match')}</span>
             </div>
-            ${teamFixtureRowsHTML(ownMatches, me)}
+            ${teamFixtureRowsHTML(upcoming, me)}
           </section>
 
           ${results.length ? `<section class="panel">
@@ -289,28 +305,9 @@ function renderTeamDashboard() {
         </div>
 
         <div class="stack" style="gap:18px">
-          <section class="panel">
-            <div class="panel-head"><div><h2>Your next fixture</h2><p>Quick details to save.</p></div></div>
-            ${next && (next.status === 'scheduled' || next.status === 'live') ? `<div class="stack" style="gap:11px">
-              <div class="row gap-10">
-                ${icon('calendar', 'accent')}
-                <div><div class="tiny muted-2">DATE</div><strong style="font-size:.86rem">${esc(fmtDateLong(next.kickoff))}</strong></div>
-              </div>
-              <div class="row gap-10">
-                ${icon('clock', 'accent')}
-                <div><div class="tiny muted-2">KICKOFF</div><strong style="font-size:.86rem">${esc(fmtTime(next.kickoff))}</strong></div>
-              </div>
-              <div class="row gap-10">
-                ${icon('pin', 'accent')}
-                <div><div class="tiny muted-2">VENUE</div><strong style="font-size:.86rem">${esc(next.venue ? next.venue.name : 'Venue TBC')}</strong>${next.venue && next.venue.address ? `<div class="tiny muted-2">${esc(next.venue.address)}</div>` : ''}</div>
-              </div>
-              <div style="padding-top:4px" class="tiny muted-2">${esc(stageText(next))}${next.kickoff ? ' · ' + esc(countdownText(next.kickoff)) : ''}</div>
-            </div>` : `<p class="small muted">No upcoming fixture details yet.</p>`}
-          </section>
-
           ${tournament.format === 'groups_knockout' ? `<div id="team-group">${teamGroupPanelHTML(view, me)}</div>` : ''}
 
-          <section class="panel" id="team-squad">
+          <section class="panel">
             <div class="panel-head">
               <div><h2>Team</h2><p>Your registration details.</p></div>
             </div>

@@ -157,8 +157,9 @@ function hostOverviewTab(view) {
   const finished = view.matches.filter((match) => match.status === 'finished');
   const groupMatches = view.matches.filter((match) => match.stage === 'group');
   const knockoutMatches = view.matches.filter((match) => match.stage !== 'group');
+  const playableMatches = view.matches.filter((match) => match.status !== 'bye');
   const groupsDrawn = view.groups.some((group) => group.teams.length > 0);
-  const allScheduled = view.matches.length > 0 && view.matches.every((match) => match.kickoff);
+  const allScheduled = playableMatches.length > 0 && playableMatches.every((match) => match.kickoff);
   const upcoming = view.matches
     .filter((match) => match.status === 'scheduled' || match.status === 'live')
     .sort((a, b) => {
@@ -214,9 +215,9 @@ function hostOverviewTab(view) {
     done: allScheduled,
     title: 'Set every kickoff',
     sub: view.matches.length
-      ? `${view.matches.filter((match) => match.kickoff).length}/${view.matches.length} matches scheduled`
+      ? `${playableMatches.filter((match) => match.kickoff).length}/${playableMatches.length} matches scheduled`
       : isGroups ? 'Generate fixtures first' : 'Generate the bracket first',
-    action: view.matches.length ? `<button type="button" class="btn btn-ghost btn-xs" data-action="auto-schedule">Auto-schedule</button>` : ''
+    action: playableMatches.length ? `<button type="button" class="btn btn-ghost btn-xs" data-action="auto-schedule">Auto-schedule</button>` : ''
   });
 
   if (isGroups) {
@@ -374,7 +375,7 @@ function hostOverviewTab(view) {
             <button type="button" class="btn btn-ghost btn-block" style="justify-content:flex-start" data-action="add-team">${icon('plus')} Add a team manually</button>
             ${isGroups ? `<button type="button" class="btn btn-ghost btn-block" style="justify-content:flex-start" data-action="draw-groups">${icon('grid')} Draw groups</button>` : ''}
             ${!isGroups && !bracketDone ? `<button type="button" class="btn btn-ghost btn-block" style="justify-content:flex-start" data-action="generate-knockout">${icon('bracket')} Generate bracket</button>` : ''}
-            <button type="button" class="btn btn-ghost btn-block" style="justify-content:flex-start" data-action="auto-schedule" ${view.matches.length ? '' : 'disabled'}>${icon('clock')} Auto-schedule matches</button>
+            <button type="button" class="btn btn-ghost btn-block" style="justify-content:flex-start" data-action="auto-schedule" ${playableMatches.length ? '' : 'disabled'}>${icon('clock')} Auto-schedule matches</button>
             <button type="button" class="btn btn-ghost btn-block" style="justify-content:flex-start" data-action="host-tab" data-tab="bracket">${icon('bracket')} Open the bracket</button>
             <button type="button" class="btn btn-ghost btn-block" style="justify-content:flex-start" data-action="export">${icon('download')} Download a backup</button>
           </div>

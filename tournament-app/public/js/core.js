@@ -23,8 +23,7 @@ const state = {
   hostTab: 'overview',
   matchFilter: 'all',
   joinCode: '',
-  modalCancel: null,
-  modalReturnFocus: null,
+  modals: [],
   keepModal: false,
   publicSection: ''
 };
@@ -303,14 +302,23 @@ function toast(message, type = 'info') {
 }
 
 function modalFocusables() {
-  const modal = modalRoot.querySelector('.modal');
+  const modal = topModalEl();
   if (!modal) return [];
   return Array.from(modal.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
     .filter((el) => el.getClientRects().length > 0);
 }
 
+function hasModal() {
+  return state.modals.length > 0;
+}
+
+function topModalEl() {
+  const entry = state.modals[state.modals.length - 1];
+  return entry ? entry.el.querySelector('.modal') : null;
+}
+
 function trapModalFocus(event) {
-  const modal = modalRoot.querySelector('.modal');
+  const modal = topModalEl();
   if (!modal) return;
   const focusables = modalFocusables();
   if (!focusables.length) {
@@ -331,9 +339,10 @@ function trapModalFocus(event) {
 }
 
 function openModal({ title, subtitle = '', body = '', footer = '', size = '', onClose = null }) {
-  state.modalCancel = null;
-  state.modalReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  modalRoot.innerHTML = `
+  const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const layer = document.createElement('div');
+  layer.className = 'modal-layer';
+  layer.innerHTML = `
     <div class="modal-backdrop">
       <div class="modal ${size}" role="dialog" aria-modal="true" aria-label="${esc(title)}" tabindex="-1">
         <div class="modal-head">
@@ -347,45 +356,72 @@ function openModal({ title, subtitle = '', body = '', footer = '', size = '', on
         ${footer ? `<div class="modal-foot">${footer}</div>` : ''}
       </div>
     </div>`;
+  modalRoot.appendChild(layer);
+  const entry = { el: layer, returnFocus, cancel: onClose };
+  state.modals.push(entry);
   app.inert = true;
   document.body.style.overflow = 'hidden';
-  if (onClose) state.modalCancel = onClose;
-  const modal = modalRoot.querySelector('.modal');
-  const target = modalRoot.querySelector('[autofocus]')
-    || modalRoot.querySelector('input:not([type="hidden"]), select, textarea')
-    || modalRoot.querySelector('.modal-close')
+  const modal = layer.querySelector('.modal');
+  const target = layer.querySelector('[autofocus]')
+    || layer.querySelector('input:not([type="hidden"]), select, textarea')
+    || layer.querySelector('.modal-close')
     || modal;
   if (target) target.focus({ preventScroll: true });
+  return entry;
 }
 
 function closeModal() {
-  const cancel = state.modalCancel;
-  const returnFocus = state.modalReturnFocus;
-  state.modalCancel = null;
-  state.modalReturnFocus = null;
-  modalRoot.innerHTML = '';
+  const entry = state.modals.pop();
+  if (!entry) return;
+  entry.el.remove();
+  if (!state.modals.length) {
+    app.inert = false;
+    document.body.style.overflow = '';
+  }
+  if (entry.returnFocus && entry.returnFocus.isConnected) {
+    entry.returnFocus.focus({ preventScroll: true });
+  } else if (state.modals.length) {
+    const below = topModalEl();
+    if (below && !below.contains(document.activeElement)) below.focus({ preventScroll: true });
+  }
+  if (typeof entry.cancel === 'function') entry.cancel();
+}
+
+function closeAllModals() {
+  while (state.modals.length) {
+    const entry = state.modals.pop();
+    entry.el.remove();
+    if (typeof entry.cancel === 'function') entry.cancel();
+  }
   app.inert = false;
   document.body.style.overflow = '';
-  if (returnFocus && returnFocus.isConnected) returnFocus.focus({ preventScroll: true });
-  if (typeof cancel === 'function') cancel();
 }
 
 function confirmDialog({ title, message, confirmLabel = 'Confirm', tone = 'primary' }) {
   return new Promise((resolve) => {
-    const finish = (value) => {
-      state.modalCancel = null;
-      closeModal();
-      resolve(value);
-    };
-    openModal({
+    let settled = false;
+    const entry = openModal({
       title,
       body: `<p class="muted" style="line-height:1.65">${esc(message)}</p>`,
       size: 'narrow',
       footer: `<button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
-        <button type="button" class="btn ${tone === 'danger' ? 'btn-danger' : 'btn-primary'}" id="confirm-yes">${esc(confirmLabel)}</button>`
+        <button type="button" class="btn ${tone === 'danger' ? 'btn-danger' : 'btn-primary'}" id="confirm-yes">${esc(confirmLabel)}</button>`,
+      onClose: () => {
+        if (!settled) {
+          settled = true;
+          resolve(false);
+        }
+      }
     });
-    state.modalCancel = () => resolve(false);
-    document.getElementById('confirm-yes').addEventListener('click', () => finish(true));
+    const yes = entry.el.querySelector('#confirm-yes');
+    if (yes) {
+      yes.addEventListener('click', () => {
+        if (settled) return;
+        settled = true;
+        closeModal();
+        resolve(true);
+      });
+    }
   });
 }
 

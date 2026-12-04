@@ -45,8 +45,11 @@ function publicInfoPanelHTML(view) {
       </div>` : ''}
     <div class="section-title"><h2>Get involved</h2></div>
     <div class="stack" style="gap:8px">
-      <a class="btn btn-primary btn-block" href="#/join/${encodeURIComponent(tournament.publicCode)}">${icon('plus')} Register a team</a>
-      <a class="btn btn-ghost btn-block" href="#/team">${icon('key')} I have a team code</a>
+      ${tournament.status === 'completed'
+        ? `<p class="small muted" style="line-height:1.6">Registration is closed because this tournament is complete.</p>
+           <a class="btn btn-ghost btn-block" href="#/team">${icon('key')} I have a team code</a>`
+        : `<a class="btn btn-primary btn-block" href="#/join/${encodeURIComponent(tournament.publicCode)}">${icon('plus')} Register a team</a>
+           <a class="btn btn-ghost btn-block" href="#/team">${icon('key')} I have a team code</a>`}
     </div>
   </section>`;
 }
@@ -76,7 +79,7 @@ function publicGroupSection(view) {
 }
 
 function publicFixtureSection(view) {
-  const matches = view.matches.slice().sort((a, b) => {
+  const matches = view.matches.filter((match) => match.status !== 'bye').sort((a, b) => {
     const at = a.kickoff ? new Date(a.kickoff).getTime() : Infinity;
     const bt = b.kickoff ? new Date(b.kickoff).getTime() : Infinity;
     return at - bt;
@@ -147,6 +150,7 @@ function renderPublicPage() {
     return;
   }
   const tournament = view.tournament;
+  const registrationOpen = tournament.status !== 'completed';
   const nextMatches = view.matches
     .filter((match) => match.status === 'scheduled' || match.status === 'live')
     .sort((a, b) => {
@@ -171,12 +175,12 @@ function renderPublicPage() {
           tournament.format === 'groups_knockout' ? '<a href="#standings" data-scroll="standings">Standings</a>' : '',
           '<a href="#bracket" data-scroll="bracket">Bracket</a>',
           '<a href="#teams" data-scroll="teams">Teams</a>',
-          `<a href="#/join/${encodeURIComponent(tournament.publicCode)}">Register a team</a>`,
+          registrationOpen ? `<a href="#/join/${encodeURIComponent(tournament.publicCode)}">Register a team</a>` : '',
           '<a href="#/team">I have a team code</a>'
         ].filter(Boolean))}
         <div class="nav-actions">
           <a class="btn btn-ghost btn-sm" href="#/team">${icon('key')} Team code</a>
-          <a class="btn btn-primary btn-sm" href="#/join/${encodeURIComponent(tournament.publicCode)}">Register team</a>
+          ${registrationOpen ? `<a class="btn btn-primary btn-sm" href="#/join/${encodeURIComponent(tournament.publicCode)}">Register team</a>` : ''}
         </div>
       </nav>
     </header>

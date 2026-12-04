@@ -105,9 +105,11 @@ function openManageTeamModal(teamId) {
   });
 }
 
-function openDrawModal() {
+function openDrawModal(defaults = {}) {
   const view = state.host;
   const existing = view.matches.filter((match) => match.stage === 'group').length;
+  const chosenGroups = Number(defaults.groupCount) || view.tournament.groupCount;
+  const chosenQualifiers = Number(defaults.qualifiersPerGroup) || view.tournament.qualifiersPerGroup;
   openModal({
     title: existing ? 'Redraw the groups' : 'Draw the groups',
     subtitle: 'Approved teams are shuffled evenly across the groups.',
@@ -117,7 +119,7 @@ function openDrawModal() {
         <label for="draw-count">Number of groups</label>
         <select id="draw-count" name="groupCount">
           ${[1, 2, 3, 4, 5, 6, 7, 8].map((count) =>
-            `<option value="${count}" ${count === view.tournament.groupCount ? 'selected' : ''}>${count} ${count === 1 ? 'group' : 'groups'}</option>`
+            `<option value="${count}" ${count === chosenGroups ? 'selected' : ''}>${count} ${count === 1 ? 'group' : 'groups'}</option>`
           ).join('')}
         </select>
       </div>
@@ -125,7 +127,7 @@ function openDrawModal() {
         <label for="draw-qualifiers">Qualify per group</label>
         <select id="draw-qualifiers" name="qualifiersPerGroup">
           ${[1, 2, 3, 4].map((count) =>
-            `<option value="${count}" ${count === view.tournament.qualifiersPerGroup ? 'selected' : ''}>${count} ${count === 1 ? 'team' : 'teams'}</option>`
+            `<option value="${count}" ${count === chosenQualifiers ? 'selected' : ''}>${count} ${count === 1 ? 'team' : 'teams'}</option>`
           ).join('')}
         </select>
         <span class="field-hint">The top teams in each group advance to the knockout bracket.</span>
@@ -231,7 +233,7 @@ function openMatchModal(match = null) {
 
 function openAutoScheduleModal() {
   const view = state.host;
-  const unscheduled = view.matches.filter((match) => !match.kickoff);
+  const unscheduled = view.matches.filter((match) => !match.kickoff && match.status !== 'bye');
   if (!unscheduled.length) {
     toast('Every match already has a kickoff time.', 'info');
     return;

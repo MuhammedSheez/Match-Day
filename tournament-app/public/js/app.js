@@ -181,14 +181,30 @@ document.addEventListener('change', async (event) => {
     }
     return;
   }
+  const groupCountSelect = event.target.closest('[data-change="group-count"]');
+  if (groupCountSelect) {
+    const qualifiersSelect = document.querySelector('[data-qualifiers-select]');
+    const groups = Number(groupCountSelect.value);
+    const qualifiers = qualifiersSelect ? Number(qualifiersSelect.value) : (state.host ? state.host.tournament.qualifiersPerGroup : 1);
+    const preview = document.querySelector('[data-group-preview]');
+    const hasGroupMatches = Boolean(state.host && state.host.matches.some((match) => match.stage === 'group'));
+    if (preview) {
+      preview.textContent = `${groups} ${groups === 1 ? 'group' : 'groups'} · top ${qualifiers} qualify · ${groups * qualifiers} knockout places${hasGroupMatches ? ' · applied when you redraw' : ''}`;
+    }
+    return;
+  }
   const qualifiersSelect = event.target.closest('[data-qualifiers-select]');
   if (qualifiersSelect) {
+    const groupField = document.querySelector('#tab-content [name="groupCount"]');
     qualifiersSelect.disabled = true;
     try {
       const payload = await api('/host/tournament', {
         method: 'PATCH',
         host: true,
-        body: { qualifiersPerGroup: Number(qualifiersSelect.value) }
+        body: {
+          qualifiersPerGroup: Number(qualifiersSelect.value),
+          ...(groupField ? { groupCount: Number(groupField.value) } : {})
+        }
       });
       applyHostView(payload, {
         tab: 'groups',
@@ -244,11 +260,21 @@ document.addEventListener('input', (event) => {
 
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
-    if (modalRoot.innerHTML) closeModal();
+    if (hasModal()) closeModal();
+    return;
   }
-  if (event.key === 'Tab' && modalRoot.innerHTML) {
+  if (event.key === 'Tab' && hasModal()) {
     trapModalFocus(event);
     return;
+  }
+  if (event.key === 'Enter') {
+    const form = event.target.closest('form[data-form]');
+    const isTextField = event.target.matches('input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"])');
+    if (form && isTextField && !event.target.closest('textarea') && !event.target.closest('[data-squad-editor]') && !form.querySelector('button[type="submit"]')) {
+      event.preventDefault();
+      handleForm(form);
+      return;
+    }
   }
   const target = event.target.closest('[data-action="edit-match"][role="button"]');
   if (target && (event.key === 'Enter' || event.key === ' ')) {
@@ -258,7 +284,7 @@ document.addEventListener('keydown', (event) => {
 });
 
 window.addEventListener('hashchange', () => {
-  if (modalRoot.innerHTML && !state.keepModal) closeModal();
+  if (hasModal() && !state.keepModal) closeAllModals();
   state.keepModal = false;
   routeHash();
 });

@@ -258,10 +258,31 @@ async function runAction(action, el) {
     case 'add-team': openAddTeamModal(); break;
     case 'manage-team': openManageTeamModal(el.dataset.id); break;
     case 'approve-team': await hostPatchTeam(el.dataset.id, { status: 'approved' }, 'Team approved'); break;
-    case 'reject-team': await hostPatchTeam(el.dataset.id, { status: 'rejected' }, 'Team rejected'); break;
+    case 'reject-team': {
+      const view = state.host;
+      const team = view && view.teams.find((entry) => entry.id === el.dataset.id);
+      if (!team) break;
+      const ok = await confirmDialog({
+        title: `Reject ${team.name}?`,
+        message: 'The captain will see that their entry was not accepted. You can approve the team again later from the Teams tab.',
+        confirmLabel: 'Reject team',
+        tone: 'danger'
+      });
+      if (!ok) break;
+      await hostPatchTeam(el.dataset.id, { status: 'rejected' }, 'Team rejected');
+      break;
+    }
     case 'delete-team': await deleteTeam(el.dataset.id); break;
 
-    case 'draw-groups': openDrawModal(); break;
+    case 'draw-groups': {
+      const groupField = document.querySelector('#tab-content [name="groupCount"]');
+      const qualifierField = document.querySelector('#tab-content [data-qualifiers-select]');
+      openDrawModal({
+        groupCount: groupField ? Number(groupField.value) : undefined,
+        qualifiersPerGroup: qualifierField ? Number(qualifierField.value) : undefined
+      });
+      break;
+    }
     case 'generate-fixtures': await generateFixtures(); break;
     case 'generate-knockout': await generateKnockout(); break;
     case 'reset-bracket': await resetBracket(); break;

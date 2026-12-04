@@ -111,7 +111,7 @@ function hostGroupsTab(view) {
   const approved = view.teams.filter((team) => team.status === 'approved');
   const groupMatches = view.matches.filter((match) => match.stage === 'group');
   const groupsWithTeams = view.groups.filter((group) => group.teams.length > 0);
-  const groupsParameter = `<select name="groupCount" aria-label="Number of groups">
+  const groupsParameter = `<select name="groupCount" data-change="group-count" aria-label="Number of groups">
     ${[1, 2, 3, 4, 5, 6, 7, 8].map((count) => `<option value="${count}" ${count === view.tournament.groupCount ? 'selected' : ''}>${count} ${count === 1 ? 'group' : 'groups'}</option>`).join('')}
   </select>`;
 
@@ -138,7 +138,8 @@ function hostGroupsTab(view) {
         <button type="button" class="btn btn-primary" data-action="draw-groups">${icon('grid')} ${groupsWithTeams.length ? 'Redraw groups' : 'Draw groups'}</button>
         <button type="button" class="btn btn-ghost" data-action="generate-fixtures" ${groupsWithTeams.length ? '' : 'disabled'}>${icon('calendar')} Generate fixtures</button>
       </div>
-      <p class="form-note" style="margin-top:12px">${groupMatches.length ? `${pluralize(groupMatches.length, 'group match')} exist. Redrawing or regenerating replaces them, including any scores.` : 'Fixtures create a full round-robin inside every group.'}</p>
+      <p class="form-note" style="margin-top:12px" data-group-preview>${view.tournament.groupCount} ${view.tournament.groupCount === 1 ? 'group' : 'groups'} · top ${view.tournament.qualifiersPerGroup} qualify · ${view.tournament.groupCount * view.tournament.qualifiersPerGroup} knockout places${groupMatches.length ? ' · applied when you redraw' : ''}</p>
+      <p class="form-note" style="margin-top:6px">${groupMatches.length ? `${pluralize(groupMatches.length, 'group match')} exist. Redrawing or regenerating replaces them, including any scores.` : 'Fixtures create a full round-robin inside every group.'}</p>
     </section>
 
     <div class="section-title">
@@ -192,12 +193,13 @@ function matchFilterChips() {
 }
 
 function filterMatches(matches) {
+  const playable = matches.filter((match) => match.status !== 'bye');
   switch (state.matchFilter) {
-    case 'upcoming': return matches.filter((match) => match.status === 'scheduled' || match.status === 'live');
-    case 'live': return matches.filter((match) => match.status === 'live');
-    case 'finished': return matches.filter((match) => match.status === 'finished');
-    case 'knockout': return matches.filter((match) => match.stage !== 'group');
-    default: return matches.slice();
+    case 'upcoming': return playable.filter((match) => match.status === 'scheduled' || match.status === 'live');
+    case 'live': return playable.filter((match) => match.status === 'live');
+    case 'finished': return playable.filter((match) => match.status === 'finished');
+    case 'knockout': return playable.filter((match) => match.stage !== 'group');
+    default: return playable;
   }
 }
 
@@ -234,8 +236,9 @@ function hostMatchesTab(view) {
   const isGroups = view.tournament.format === 'groups_knockout';
   const groupsDrawn = view.groups.some((group) => group.teams.length >= 2);
   const approvedCount = view.teams.filter((team) => team.status === 'approved').length;
-  const knockoutCount = view.matches.filter((match) => match.stage !== 'group').length;
-  const noMatches = view.matches.length === 0;
+  const knockoutCount = view.matches.filter((match) => match.stage !== 'group' && match.status !== 'bye').length;
+  const playableCount = view.matches.filter((match) => match.status !== 'bye').length;
+  const noMatches = playableCount === 0;
 
   let emptyStateOptions = {};
   let infoBox = '';
@@ -280,9 +283,11 @@ function hostMatchesTab(view) {
     }
   }
 
-  const addMatchOrGenerate = !isGroups && !knockoutCount
-    ? `<button type="button" class="btn btn-primary btn-sm" data-action="generate-knockout" ${approvedCount >= 2 ? '' : 'disabled'}>${icon('bracket')} Generate bracket</button>`
-    : isGroups && noMatches
+  const addMatchOrGenerate = !isGroups
+    ? (view.bracket
+      ? `<button type="button" class="btn btn-primary btn-sm" data-action="host-tab" data-tab="bracket">${icon('bracket')} Open bracket</button>`
+      : `<button type="button" class="btn btn-primary btn-sm" data-action="generate-knockout" ${approvedCount >= 2 ? '' : 'disabled'}>${icon('bracket')} Generate bracket</button>`)
+    : noMatches
       ? `<button type="button" class="btn btn-primary btn-sm" data-action="${groupsDrawn ? 'generate-fixtures' : 'draw-groups'}" ${approvedCount >= 2 ? '' : 'disabled'}>${groupsDrawn ? `${icon('calendar')} Generate fixtures` : `${icon('grid')} Draw groups`}</button>`
       : `<button type="button" class="btn btn-primary btn-sm" data-action="add-match">${icon('plus')} Add match</button>`;
 
@@ -290,7 +295,7 @@ function hostMatchesTab(view) {
     <div class="toolbar">
       ${matchFilterChips()}
       <div class="spacer"></div>
-      <button type="button" class="btn btn-ghost btn-sm" data-action="auto-schedule" ${view.matches.length ? '' : 'disabled'}>${icon('clock')} Auto-schedule</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="auto-schedule" ${playableCount ? '' : 'disabled'}>${icon('clock')} Auto-schedule</button>
       ${addMatchOrGenerate}
     </div>
 
@@ -361,6 +366,7 @@ function hostBracketTab(view) {
 function hostSettingsTab(view) {
   const tournament = view.tournament;
   const isGroups = tournament.format === 'groups_knockout';
+  const hasMatches = view.matches.length > 0;
   return `
     <div class="settings-grid">
       <div class="stack" style="gap:18px">
@@ -387,10 +393,11 @@ function hostSettingsTab(view) {
               </div>
               <div class="field">
                 <label for="settings-format">Format</label>
-                <select id="settings-format" name="format">
+                <select id="settings-format" name="format" ${hasMatches ? 'disabled aria-describedby="format-lock-note"' : ''}>
                   <option value="groups_knockout" ${tournament.format === 'groups_knockout' ? 'selected' : ''}>Groups + knockout</option>
                   <option value="knockout" ${tournament.format === 'knockout' ? 'selected' : ''}>Knockout only</option>
                 </select>
+                ${hasMatches ? '<span class="field-hint" id="format-lock-note">Format is locked once matches exist.</span>' : ''}
               </div>
               <div class="field ${isGroups ? '' : 'hidden'}" data-groups-setting>
                 <label for="settings-groups">Number of groups</label>
@@ -420,7 +427,7 @@ function hostSettingsTab(view) {
             </div>
             <div class="row gap-10 wrap" style="margin-top:16px">
               <button class="btn btn-primary" type="submit">${icon('check')} Save settings</button>
-              <span class="form-note">Changing the format does not delete matches.</span>
+              <span class="form-note">${hasMatches ? 'The format is locked while matches exist. Reset the bracket and fixtures first to change it.' : 'Changing the format does not delete matches.'}</span>
             </div>
           </form>
         </section>
