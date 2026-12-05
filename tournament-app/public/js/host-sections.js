@@ -367,6 +367,7 @@ function hostSettingsTab(view) {
   const tournament = view.tournament;
   const isGroups = tournament.format === 'groups_knockout';
   const hasMatches = view.matches.length > 0;
+  const hasGroupMatches = view.matches.some((match) => match.stage === 'group');
   return `
     <div class="settings-grid">
       <div class="stack" style="gap:18px">
@@ -401,10 +402,12 @@ function hostSettingsTab(view) {
               </div>
               <div class="field ${isGroups ? '' : 'hidden'}" data-groups-setting>
                 <label for="settings-groups">Number of groups</label>
-                <select id="settings-groups" name="groupCount">
+                <select id="settings-groups" name="groupCount" ${hasGroupMatches ? 'disabled aria-describedby="groups-lock-note"' : ''}>
                   ${[1, 2, 3, 4, 5, 6, 7, 8].map((count) => `<option value="${count}" ${tournament.groupCount === count ? 'selected' : ''}>${count}</option>`).join('')}
                 </select>
-                <span class="field-hint">Used when you draw groups.</span>
+                ${hasGroupMatches
+                  ? '<span class="field-hint" id="groups-lock-note">Group fixtures exist. Redraw groups from the Groups tab to change this.</span>'
+                  : '<span class="field-hint">Used when you draw groups.</span>'}
               </div>
               <div class="field ${isGroups ? '' : 'hidden'}" data-groups-setting>
                 <label for="settings-qualifiers">Qualifiers per group</label>
