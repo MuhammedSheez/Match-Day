@@ -131,6 +131,7 @@ function sortNewestFirst(blobs) {
 }
 
 async function downloadLatestSnapshot() {
+  ensureDir();
   const { list } = blobSdk();
   const { blobs } = await list({ prefix: SNAPSHOT_PREFIX, limit: 1000 });
   if (!blobs || !blobs.length) return false;
@@ -160,12 +161,23 @@ function ready() {
   readyPromise = (async () => {
     let fresh = true;
     if (REMOTE) {
-      try {
-        downloadedSnapshot = await downloadLatestSnapshot();
-        fresh = !downloadedSnapshot;
-      } catch (err) {
-        console.error('[storage] Could not load the saved database snapshot.', err);
+      let lastError = null;
+      // Never fall back to a fresh seed if an existing snapshot cannot be read:
+      // that would overwrite real tournaments with demo data.
+      for (let attempt = 0; attempt < 3 && !downloadedSnapshot; attempt += 1) {
+        try {
+          downloadedSnapshot = await downloadLatestSnapshot();
+          lastError = null;
+        } catch (err) {
+          lastError = err;
+          console.error(`[storage] Snapshot restore attempt ${attempt + 1} failed.`, err);
+        }
       }
+      if (lastError) {
+        throw new Error(`Could not restore the saved database snapshot: ${lastError.message}`);
+      }
+      fresh = !downloadedSnapshot;
+      if (downloadedSnapshot) console.log('[storage] Restored the database from Vercel Blob.');
     }
     initialise();
     return { fresh, remote: REMOTE };
@@ -217,7 +229,8 @@ function storageInfo() {
     mode: REMOTE ? 'vercel-blob' : 'sqlite-file',
     durable: REMOTE,
     path: REMOTE ? 'Vercel Blob snapshot' : dbPath,
-    hasSnapshot: Boolean(latestSnapshotUrl)
+    hasSnapshot: Boolean(latestSnapshotUrl),
+    restoredFromSnapshot: downloadedSnapshot
   };
 }
 

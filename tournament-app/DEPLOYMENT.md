@@ -12,6 +12,8 @@ Matchday now does this on Vercel:
 2. It runs the normal synchronous SQLite code against that local file.
 3. After a successful write it saves a fresh snapshot back to Blob and keeps the two newest copies.
 
+If an existing snapshot cannot be read, the app retries and then refuses to start rather than re-seeding the demo over real tournaments. A brand-new store (no snapshots) is seeded once.
+
 Locally nothing changed: the app uses `data/matchday.db` directly and needs no npm install.
 
 ## What is already configured
