@@ -1,6 +1,6 @@
-{
+﻿{
   "name": "matchday-tournament",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Matchday — a zero-dependency tournament HQ for football hosts, captains and fans.",
   "author": "Muhammed Sheez",
