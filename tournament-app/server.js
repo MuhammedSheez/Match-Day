@@ -164,6 +164,12 @@ function updateTournamentSettings(tournament, body) {
   const status = body.status !== undefined && statuses.includes(body.status) ? body.status : tournament.status;
   const groupCount = body.groupCount !== undefined ? Number(body.groupCount) : tournament.group_count;
   if (!Number.isInteger(groupCount) || groupCount < 1 || groupCount > 8) throw domain.httpError(400, 'Group count must be between 1 and 8.');
+  if (groupCount !== tournament.group_count) {
+    const groupMatches = db.prepare("SELECT COUNT(*) AS count FROM matches WHERE tournament_id = ? AND stage = 'group'").get(tournament.id);
+    if (groupMatches.count > 0) {
+      throw domain.httpError(409, 'Group count cannot change once group fixtures exist. Redraw the groups instead.');
+    }
+  }
   const qualifiers = body.qualifiersPerGroup !== undefined ? Number(body.qualifiersPerGroup) : tournament.qualifiers_per_group;
   if (!Number.isInteger(qualifiers) || qualifiers < 1 || qualifiers > 8) throw domain.httpError(400, 'Qualifiers per group must be between 1 and 8.');
   const win = body.pointsWin !== undefined ? Number(body.pointsWin) : tournament.points_win;
@@ -412,7 +418,10 @@ async function handleApi(req, res, url) {
   if (m && method === 'DELETE') {
     const { tournament, match } = getHostMatch(req, m[1]);
     db.prepare('DELETE FROM matches WHERE id = ?').run(match.id);
-    if (match.stage !== 'group') domain.syncKnockout(tournament.id);
+    if (match.stage !== 'group') {
+      domain.syncKnockout(tournament.id);
+      domain.syncTournamentCompletion(tournament.id);
+    }
     domain.touchTournament(tournament.id);
     return sendJson(res, 200, viewFor(tournament, 'host'));
   }

@@ -162,6 +162,22 @@ function matchWinner(match) {
   return null;
 }
 
+function syncTournamentCompletion(tournamentId) {
+  const final = db.prepare(`
+    SELECT * FROM matches WHERE tournament_id = ? AND stage = 'final'
+    ORDER BY bracket_round DESC, bracket_slot DESC LIMIT 1
+  `).get(tournamentId);
+  const completed = Boolean(final && matchWinner(final));
+  let status = 'completed';
+  if (!completed) {
+    const knockout = db.prepare("SELECT 1 FROM matches WHERE tournament_id = ? AND stage != 'group' LIMIT 1").get(tournamentId);
+    const group = db.prepare("SELECT 1 FROM matches WHERE tournament_id = ? AND stage = 'group' LIMIT 1").get(tournamentId);
+    status = knockout ? 'knockout' : (group ? 'group_stage' : 'registration');
+  }
+  db.prepare('UPDATE tournaments SET status = ?, updated_at = ? WHERE id = ? AND status != ?')
+    .run(status, nowISO(), tournamentId, status);
+}
+
 function computeStandings(groupTeams, groupMatches, points) {
   const table = new Map();
   for (const team of groupTeams) {
@@ -774,6 +790,7 @@ function updateMatch(tournament, match, body) {
 
   if (stage !== 'group') syncKnockout(tournament.id);
   touchTournament(tournament.id);
+  if (stage === 'final') syncTournamentCompletion(tournament.id);
   return db.prepare('SELECT * FROM matches WHERE id = ?').get(match.id);
 }
 
@@ -889,6 +906,7 @@ module.exports = {
   generateGroupFixtures,
   generateKnockout,
   syncKnockout,
+  syncTournamentCompletion,
   createMatch,
   updateMatch,
   autoSchedule,
