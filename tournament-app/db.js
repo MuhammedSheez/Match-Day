@@ -15,8 +15,11 @@ const DATA_DIR = process.env.DATA_DIR
 const dbPath = path.join(DATA_DIR, 'matchday.db');
 
 // Snapshots are encrypted before they leave the process, so even a guessed or
-// leaked blob URL only ever exposes ciphertext. The legacy prefix is kept only
-// so an older deployed snapshot can be read once and then deleted.
+// leaked blob URL only ever exposes ciphertext. Writes replace one fixed blob
+// atomically, which avoids depending on eventually-consistent listings to find
+// the newest copy. The legacy prefix is kept only so an older deployed
+// snapshot can be read once and then deleted.
+const CURRENT_SNAPSHOT_PATH = 'matchday/secure/current.db.enc';
 const SNAPSHOT_PREFIX = 'matchday/secure/db-';
 const LEGACY_PREFIX = 'matchday/db-';
 const LOCK_PATH = 'matchday/secure/lock';
@@ -26,10 +29,11 @@ const LOCK_STALE_MS = 30000;
 const LOCK_WAIT_MS = 6000;
 
 let realDb = null;
-let latestSnapshotPath = null;
+let latestSnapshotVersion = null;
 let readyPromise = null;
 let downloadedSnapshot = false;
 let legacySnapshotRestored = false;
+let usingFallbackSnapshot = false;
 
 const db = new Proxy({}, {
   get(_target, prop) {
@@ -169,8 +173,21 @@ function blobSdk() {
   return require('@vercel/blob');
 }
 
+function snapshotIdOf(pathname) {
+  const base = String(pathname || '').slice(String(pathname || '').lastIndexOf('/') + 1);
+  const match = /^db-(\d+)-/.exec(base);
+  return match ? Number(match[1]) : 0;
+}
+
 function sortNewestFirst(blobs) {
-  return blobs.slice().sort((a, b) => new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime());
+  return blobs.slice().sort((a, b) => {
+    // Legacy snapshots carried a millisecond timestamp. Sort by that id first
+    // because Blob listings can report the same uploadedAt for rapid writes,
+    // and fall back to the upload time only when no id is present.
+    const byId = snapshotIdOf(b.pathname) - snapshotIdOf(a.pathname);
+    if (byId) return byId;
+    return new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime();
+  });
 }
 
 function snapshotSecret() {
@@ -220,11 +237,29 @@ async function listNewest(prefix) {
 }
 
 async function fetchSnapshot(entry) {
-  const res = await fetch(entry.url, { cache: 'no-store' });
+  // Cache-bust with the blob's ETag. Public Blob URLs are CDN-cached, and a
+  // stale read here would restore an older database over newer data.
+  const url = new URL(entry.url);
+  url.searchParams.set('v', entry.etag || String(Date.now()));
+  const res = await fetch(url, { cache: 'no-store' });
   if (!res.ok) throw new Error(`Snapshot download failed with HTTP ${res.status}.`);
   const raw = Buffer.from(await res.arrayBuffer());
   if (!raw.length) throw new Error('Snapshot download was empty.');
   return decryptSnapshot(raw);
+}
+
+async function headCurrentSnapshot() {
+  const { head } = blobSdk();
+  try {
+    return await head(CURRENT_SNAPSHOT_PATH);
+  } catch (err) {
+    if (blobErrorKind(err).missing) return null;
+    throw err;
+  }
+}
+
+function snapshotVersionOf(entry) {
+  return entry.etag || entry.pathname || CURRENT_SNAPSHOT_PATH;
 }
 
 function writeDatabaseFile(buffer) {
@@ -236,18 +271,28 @@ function writeDatabaseFile(buffer) {
 
 async function downloadLatestSnapshot() {
   ensureDir();
-  let entry = await listNewest(SNAPSHOT_PREFIX);
+  // Prefer the fixed current snapshot: a direct metadata read is strongly
+  // consistent, unlike a listing that may not include the newest write yet.
+  let entry = await headCurrentSnapshot();
   let legacy = false;
+  let fallback = false;
   if (!entry) {
-    entry = await listNewest(LEGACY_PREFIX);
-    legacy = Boolean(entry);
+    entry = await listNewest(SNAPSHOT_PREFIX);
+    fallback = Boolean(entry);
+    if (!entry) {
+      entry = await listNewest(LEGACY_PREFIX);
+      legacy = Boolean(entry);
+      fallback = Boolean(entry);
+    }
   }
   if (!entry) return false;
 
   const { data, encrypted } = await fetchSnapshot(entry);
   writeDatabaseFile(data);
-  latestSnapshotPath = entry.pathname;
+  latestSnapshotVersion = snapshotVersionOf(entry);
+  usingFallbackSnapshot = fallback;
   downloadedSnapshot = true;
+  if (fallback) console.warn('[storage] Restored a legacy snapshot. It will be folded into the fixed current snapshot.');
   if (legacy || !encrypted) {
     legacySnapshotRestored = true;
     console.warn('[storage] Restored a legacy plaintext snapshot. It will be replaced with an encrypted copy.');
@@ -294,13 +339,23 @@ function ready() {
 }
 
 /**
- * Re-read the newest snapshot under the cross-instance lock. This turns the
- * last-write-wins blob model into a serialised read-modify-write cycle.
+ * Re-read the newest snapshot. Called before every API request, and with
+ * `force` under the cross-instance lock so a writer always applies its change
+ * to the newest published copy instead of a stale local one.
  */
-async function refresh() {
+async function refresh(options = {}) {
   if (!REMOTE || !realDb) return false;
-  const entry = await listNewest(SNAPSHOT_PREFIX);
-  if (!entry || entry.pathname === latestSnapshotPath) return false;
+  let entry = await headCurrentSnapshot();
+  let fallback = false;
+  if (!entry) {
+    // Before the first write after upgrading, the fixed snapshot does not exist
+    // yet; read the newest legacy snapshot and migrate it on the next write.
+    entry = await listNewest(SNAPSHOT_PREFIX);
+    fallback = Boolean(entry);
+  }
+  if (!entry) return false;
+  const version = snapshotVersionOf(entry);
+  if (!options.force && version === latestSnapshotVersion) return false;
 
   const { data } = await fetchSnapshot(entry);
   closeDatabase();
@@ -311,7 +366,8 @@ async function refresh() {
     throw err;
   }
   openDatabase();
-  latestSnapshotPath = entry.pathname;
+  latestSnapshotVersion = version;
+  usingFallbackSnapshot = fallback;
   downloadedSnapshot = true;
   console.log('[storage] Refreshed the local database from the newest snapshot.');
   return true;
@@ -399,16 +455,18 @@ async function writeSnapshot() {
   }
   const buffer = fs.readFileSync(dbPath);
   const encrypted = encryptSnapshot(buffer);
-  const pathname = `${SNAPSHOT_PREFIX}${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db.enc`;
-  const blob = await put(pathname, encrypted, {
+  const blob = await put(CURRENT_SNAPSHOT_PATH, encrypted, {
     // The payload is encrypted, so a public blob URL only exposes ciphertext.
+    // A fixed pathname is replaced atomically, so readers never have to guess
+    // which of several snapshots is newest from an eventually-consistent list.
     access: 'public',
     addRandomSuffix: false,
     allowOverwrite: true,
     contentType: 'application/octet-stream',
-    cacheControlMaxAge: 60
+    cacheControlMaxAge: 0
   });
-  latestSnapshotPath = blob.pathname || pathname;
+  latestSnapshotVersion = snapshotVersionOf(blob);
+  usingFallbackSnapshot = false;
 
   try {
     const { blobs } = await list({ prefix: SNAPSHOT_PREFIX, limit: 1000 });
@@ -457,7 +515,8 @@ function storageInfo() {
     encrypted: REMOTE,
     serializedWrites: REMOTE,
     legacySnapshot: legacySnapshotRestored,
-    hasSnapshot: Boolean(latestSnapshotPath),
+    migrationNeeded: usingFallbackSnapshot,
+    hasSnapshot: Boolean(latestSnapshotVersion || downloadedSnapshot),
     restoredFromSnapshot: downloadedSnapshot
   };
 }

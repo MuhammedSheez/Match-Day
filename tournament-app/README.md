@@ -117,7 +117,7 @@ Host (send `x-host-code`):
 - Locally the database uses WAL mode and foreign keys. On Vercel it uses a single-file journal and saves an **AES-256-GCM encrypted** snapshot to Vercel Blob after each write. Use the **Download backup** action in Settings for a JSON snapshot.
 - Failed host/team/public code attempts are rate-limited per IP, alongside a general API limit.
 - Kickoff times are stored as UTC and displayed in the viewer's local timezone, so a captain in another city sees the correct local kickoff. Schedule matches from the timezone where the tournament is being played.
-- On Vercel, writes are serialised with a Blob lock and each writer refreshes the newest snapshot before applying its change, so two instances no longer blindly overwrite each other. See `DEPLOYMENT.md` for the remaining trade-offs and the migration path to a transactional database.
+- On Vercel, writes are serialised with a Blob lock and each writer refreshes the fixed newest snapshot before applying its change. The fixed path is read with a strongly consistent metadata lookup, so a stale listing cannot resurrect old data. See `DEPLOYMENT.md` for the remaining trade-offs and the migration path to a transactional database.
 
 ## Credits
 

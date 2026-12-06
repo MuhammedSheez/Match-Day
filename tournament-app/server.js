@@ -705,13 +705,17 @@ const server = http.createServer(async (req, res) => {
         const release = await acquireLock();
         try {
           // Serialise every write: read the newest snapshot, apply the change,
-          // upload it, and only then let the next writer in.
-          await refresh();
+          // upload it, and only then let the next writer in. Force the read so
+          // the change is always applied to the newest published snapshot.
+          await refresh({ force: true });
           persistBeforeResponse(res, release);
           await handleApi(req, res, url);
           if (!res.writableEnded && !res.headersSent && !res.__matchdayEnding) sendError(res, 404, 'API route not found.');
         } catch (err) {
-          await release();
+          // If the response already started, the persist-before-response path
+          // owns the lock release; releasing here would let another writer in
+          // while the snapshot upload is still in flight.
+          if (!res.__matchdayEnding) await release();
           throw err;
         }
       } else {
@@ -753,11 +757,11 @@ const server = http.createServer(async (req, res) => {
     // Only write at boot when there is something to migrate. Persisting on
     // every cold start would race another instance and could overwrite a
     // newer snapshot, so migration runs under the same lock as a normal write.
-    if (seeded || info.legacySnapshot) {
+    if (seeded || info.legacySnapshot || info.migrationNeeded) {
       try {
         const release = await acquireLock();
         try {
-          await refresh();
+          await refresh({ force: true });
           await persist();
         } finally {
           await release();
