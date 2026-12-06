@@ -252,7 +252,7 @@ function openAutoScheduleModal() {
         </div>
         <div class="field">
           <label for="auto-interval">Minutes between slots</label>
-          <input id="auto-interval" name="intervalMinutes" type="number" min="5" max="720" value="90" required>
+          <input id="auto-interval" name="intervalMinutes" type="number" min="5" max="720" value="${view.tournament.matchMinutes}" required>
         </div>
       </div>
       <div class="field" style="margin-top:14px">
@@ -261,7 +261,7 @@ function openAutoScheduleModal() {
           ${view.venues.map((venue) => `<label class="checkline"><input type="checkbox" name="venueIds" value="${venue.id}" checked> <span><strong style="color:var(--text);font-weight:500">${esc(venue.name)}</strong>${venue.address ? ` · ${esc(venue.address)}` : ''}</span></label>`).join('')}
         </div>` : `<p class="small muted">No venues added yet. Matches will be scheduled without a venue.</p>`}
       </div>
-      <p class="form-note" style="margin-top:14px">Matches fill the earliest slot across all selected venues, then move forward by the interval. Existing kickoff times are left alone.</p>
+      <p class="form-note" style="margin-top:14px">Matches fill the earliest slot across all selected venues, then move forward by the interval. Each match is ${view.tournament.matchMinutes} minutes with at least ${view.tournament.restMinutes} minutes of rest, so overlapping kickoffs are rejected. Existing kickoff times are left alone, and later knockout rounds wait until their teams are decided.</p>
     </form>`,
     footer: `<button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
       <button type="button" class="btn btn-primary" data-submit-form="auto-schedule">${icon('clock')} Schedule ${unscheduled.length} matches</button>`

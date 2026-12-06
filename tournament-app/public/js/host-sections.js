@@ -427,6 +427,15 @@ function hostSettingsTab(view) {
                 <label for="settings-loss">Points for a loss</label>
                 <input id="settings-loss" name="pointsLoss" type="number" min="0" max="20" value="${tournament.points.loss}">
               </div>
+              <div class="field">
+                <label for="settings-match-minutes">Match length (minutes)</label>
+                <input id="settings-match-minutes" name="matchMinutes" type="number" min="10" max="180" value="${tournament.matchMinutes}">
+              </div>
+              <div class="field">
+                <label for="settings-rest-minutes">Minimum rest (minutes)</label>
+                <input id="settings-rest-minutes" name="restMinutes" type="number" min="0" max="180" value="${tournament.restMinutes}">
+                <span class="field-hint">Used to block overlapping kickoff times.</span>
+              </div>
             </div>
             <div class="row gap-10 wrap" style="margin-top:16px">
               <button class="btn btn-primary" type="submit">${icon('check')} Save settings</button>
@@ -481,6 +490,7 @@ function hostSettingsTab(view) {
             <button type="button" class="btn btn-ghost btn-block" style="justify-content:flex-start" data-action="copy-invite">${icon('link')} Copy captain invite</button>
             <a class="btn btn-ghost btn-block" style="justify-content:flex-start" href="#/t/${encodeURIComponent(tournament.publicCode)}" target="_blank" rel="noopener">${icon('external')} Open public page</a>
             <button type="button" class="btn btn-ghost btn-block" style="justify-content:flex-start" data-action="export">${icon('download')} Download backup</button>
+            <button type="button" class="btn btn-ghost btn-block" style="justify-content:flex-start" data-action="rotate-host-code">${icon('refresh')} Rotate host code</button>
           </div>
         </section>
 
@@ -489,6 +499,19 @@ function hostSettingsTab(view) {
             <div><h2 style="color:#ff9c9c">Danger zone</h2><p>Deleting a tournament cannot be undone.</p></div>
           </div>
           <button type="button" class="btn btn-danger btn-block" data-action="delete-tournament">${icon('trash')} Delete this tournament</button>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div><h2>Recent activity</h2><p>The last changes made by the host desk.</p></div>
+            <span class="badge">${(view.activity || []).length}</span>
+          </div>
+          ${(view.activity || []).length ? `<div class="stack" style="gap:10px">
+            ${view.activity.map((entry) => `<div class="row" style="gap:10px;align-items:flex-start">
+              <span class="small muted" style="flex:0 0 84px">${esc(fmtDateTime(entry.created_at))}</span>
+              <span class="small"><strong style="color:var(--text);font-weight:600">${esc(entry.action)}</strong>${entry.detail ? ` · ${esc(entry.detail)}` : ''}</span>
+            </div>`).join('')}
+          </div>` : '<p class="small muted">No activity recorded yet.</p>'}
         </section>
       </div>
     </div>`;

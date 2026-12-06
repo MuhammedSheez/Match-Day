@@ -68,7 +68,7 @@ async function generateFixtures() {
     });
     if (!ok) return;
   }
-  const payload = await api('/host/group-fixtures', { method: 'POST', host: true, body: {} });
+  const payload = await api('/host/group-fixtures', { method: 'POST', host: true, body: { acknowledgeResults: true } });
   applyHostView(payload, { tab: 'matches', message: `${payload.created} group matches generated` });
 }
 
@@ -87,7 +87,7 @@ async function generateKnockout() {
     });
     if (!ok) return;
   }
-  const payload = await api('/host/knockout', { method: 'POST', host: true, body: {} });
+  const payload = await api('/host/knockout', { method: 'POST', host: true, body: { acknowledgeResults: true } });
   applyHostView(payload, { tab: 'bracket', message: 'Knockout bracket generated' });
 }
 
@@ -99,8 +99,24 @@ async function resetBracket() {
     tone: 'danger'
   });
   if (!ok) return;
-  const payload = await api('/host/knockout/reset', { method: 'POST', host: true, body: {} });
+  const payload = await api('/host/knockout/reset', { method: 'POST', host: true, body: { acknowledgeResults: true } });
   applyHostView(payload, { tab: 'bracket', message: 'Knockout bracket reset' });
+}
+
+async function rotateHostCode() {
+  const ok = await confirmDialog({
+    title: 'Rotate the host code?',
+    message: 'Your current host code stops working immediately. Save the new code before closing the dashboard, because it is the only way back in.',
+    confirmLabel: 'Rotate host code',
+    tone: 'danger'
+  });
+  if (!ok) return;
+  const payload = await api('/host/rotate-host-code', { method: 'POST', host: true, body: {} });
+  if (!payload || !payload.hostCode) throw new Error('The server did not return a new host code.');
+  state.hostCode = payload.hostCode;
+  localStorage.setItem(LS.host, payload.hostCode);
+  applyHostView(payload, { tab: 'settings', message: 'Host code rotated' });
+  openCredentialsModal(payload.hostCode, payload.view.tournament.publicCode, payload.view.tournament.name);
 }
 
 async function deleteTeam(teamId) {
@@ -109,7 +125,7 @@ async function deleteTeam(teamId) {
   if (!team) return;
   const ok = await confirmDialog({
     title: `Delete ${team.name}?`,
-    message: 'The team, its squad and its team code will be removed. Any fixtures involving it stay in place but become incomplete.',
+    message: 'The team, its squad and its team code will be removed. Unplayed group fixtures involving it are removed too. A team with a recorded result or a knockout place must be cleared from those matches first.',
     confirmLabel: 'Delete team',
     tone: 'danger'
   });
@@ -144,7 +160,7 @@ async function deleteMatch(matchId) {
     tone: 'danger'
   });
   if (!ok) return;
-  const payload = await api(`/host/matches/${matchId}`, { method: 'DELETE', host: true });
+  const payload = await api(`/host/matches/${matchId}`, { method: 'DELETE', host: true, body: { acknowledgeResult: true } });
   applyHostView(payload, { tab: 'matches', message: 'Match deleted' });
 }
 
@@ -297,6 +313,7 @@ async function runAction(action, el) {
     case 'auto-schedule': openAutoScheduleModal(); break;
     case 'delete-venue': await deleteVenue(el.dataset.id); break;
     case 'delete-tournament': openDeleteTournamentModal(); break;
+    case 'rotate-host-code': await rotateHostCode(); break;
     case 'export': await exportBackup(); break;
 
     case 'add-player-row': {
@@ -502,13 +519,27 @@ async function handleForm(form) {
       }
 
       case 'draw-groups': {
+        const groupView = state.host;
+        const hasFinishedGroups = Boolean(groupView) && groupView.matches.some(
+          (match) => match.stage === 'group' && match.status === 'finished'
+        );
+        if (hasFinishedGroups) {
+          const ok = await confirmDialog({
+            title: 'Discard finished group results?',
+            message: 'Redrawing the groups removes every group fixture and its recorded results. The knockout bracket is not touched.',
+            confirmLabel: 'Discard and redraw',
+            tone: 'danger'
+          });
+          if (!ok) return;
+        }
         resetBusy = setFormBusy(form, true);
         const payload = await api('/host/draw-groups', {
           method: 'POST',
           host: true,
           body: {
             groupCount: Number(get('groupCount')),
-            qualifiersPerGroup: Number(get('qualifiersPerGroup')) || undefined
+            qualifiersPerGroup: Number(get('qualifiersPerGroup')) || undefined,
+            acknowledgeResults: true
           }
         });
         applyHostView(payload, { tab: 'groups', message: 'Groups drawn' });
@@ -536,6 +567,10 @@ async function handleForm(form) {
           penaltyB: get('penaltyB') === '' ? null : Number(get('penaltyB')),
           notes: get('notes')
         };
+        if (matchId) {
+          const existingMatch = state.host && state.host.matches.find((entry) => entry.id === matchId);
+          if (existingMatch && existingMatch.status === 'finished') body.acknowledgeResult = true;
+        }
         if (!knockout) {
           body.teamAId = get('teamAId');
           body.teamBId = get('teamBId');
@@ -566,7 +601,7 @@ async function handleForm(form) {
             venueIds
           }
         });
-        applyHostView(payload, { tab: 'matches', message: `${payload.scheduled} matches scheduled` });
+        applyHostView(payload, { tab: 'matches', message: `${payload.scheduled} matches scheduled${payload.deferred ? `, ${payload.deferred} waiting on earlier results` : ''}` });
         break;
       }
 
@@ -583,7 +618,9 @@ async function handleForm(form) {
             qualifiersPerGroup: Number(get('qualifiersPerGroup')),
             pointsWin: Number(get('pointsWin')),
             pointsDraw: Number(get('pointsDraw')),
-            pointsLoss: Number(get('pointsLoss'))
+            pointsLoss: Number(get('pointsLoss')),
+            matchMinutes: Number(get('matchMinutes')),
+            restMinutes: Number(get('restMinutes'))
           }
         });
         applyHostView(payload, { tab: 'settings', message: 'Settings saved' });
