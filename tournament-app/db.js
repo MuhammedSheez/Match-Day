@@ -29,6 +29,7 @@ let realDb = null;
 let latestSnapshotPath = null;
 let readyPromise = null;
 let downloadedSnapshot = false;
+let legacySnapshotRestored = false;
 
 const db = new Proxy({}, {
   get(_target, prop) {
@@ -248,6 +249,7 @@ async function downloadLatestSnapshot() {
   latestSnapshotPath = entry.pathname;
   downloadedSnapshot = true;
   if (legacy || !encrypted) {
+    legacySnapshotRestored = true;
     console.warn('[storage] Restored a legacy plaintext snapshot. It will be replaced with an encrypted copy.');
   }
   return true;
@@ -401,14 +403,23 @@ async function writeSnapshot() {
   }
 
   // Remove every legacy plaintext snapshot now that an encrypted copy exists.
+  let legacyRemaining = false;
   try {
     const { blobs } = await list({ prefix: LEGACY_PREFIX, limit: 1000 });
-    await Promise.all((blobs || []).map((entry) => del(entry.url).catch((err) => {
-      console.error('[storage] Could not delete a legacy plaintext snapshot.', err);
-    })));
+    const results = await Promise.all((blobs || []).map((entry) => del(entry.url)
+      .then(() => true)
+      .catch((err) => {
+        console.error('[storage] Could not delete a legacy plaintext snapshot.', err);
+        return false;
+      })));
+    legacyRemaining = results.some((ok) => !ok);
   } catch (err) {
+    legacyRemaining = true;
     console.error('[storage] Could not list legacy snapshots.', err);
   }
+  // Keep the migration flag until no plaintext copy remains, so a failed
+  // deletion is retried on the next boot instead of silently left in place.
+  if (!legacyRemaining) legacySnapshotRestored = false;
 }
 
 let pendingPersist = Promise.resolve();
@@ -427,6 +438,7 @@ function storageInfo() {
     path: REMOTE ? 'Encrypted Vercel Blob snapshot' : dbPath,
     encrypted: REMOTE,
     serializedWrites: REMOTE,
+    legacySnapshot: legacySnapshotRestored,
     hasSnapshot: Boolean(latestSnapshotPath),
     restoredFromSnapshot: downloadedSnapshot
   };

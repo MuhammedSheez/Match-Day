@@ -736,10 +736,26 @@ const server = http.createServer(async (req, res) => {
 (async () => {
   try {
     await ready();
-    seedDemo();
-    // Always write once at boot so legacy plaintext snapshots are replaced
-    // with an encrypted copy and then deleted.
-    await persist();
+    const seeded = seedDemo();
+    const info = storageInfo();
+    // Only write at boot when there is something to migrate. Persisting on
+    // every cold start would race another instance and could overwrite a
+    // newer snapshot, so migration runs under the same lock as a normal write.
+    if (seeded || info.legacySnapshot) {
+      try {
+        const release = await acquireLock();
+        try {
+          await refresh();
+          await persist();
+        } finally {
+          await release();
+        }
+      } catch (err) {
+        // A cold start must still serve traffic; the migration is retried by
+        // the next successful write, which also replaces any plaintext copy.
+        console.error('[storage] Boot migration could not complete. It will retry on the next write.', err);
+      }
+    }
     server.listen(PORT, HOST, () => {
       console.log(`\n  Matchday is running`);
       console.log(`  Local:   http://localhost:${PORT}`);
