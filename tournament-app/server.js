@@ -3,7 +3,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { db, ready, persist, storageInfo } = require('./db');
+const { db, ready, refresh, acquireLock, persist, storageInfo } = require('./db');
 const { seedDemo } = require('./seed');
 const domain = require('./domain');
 
@@ -45,6 +45,76 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8',
   '.webmanifest': 'application/manifest+json'
 };
+
+/* --------------------------------------------------------------------------
+   Lightweight in-process rate limiting.
+   A hosted database would share these counters; per-instance limits still stop
+   the common case of hammering a live serverless instance to guess a code.
+   -------------------------------------------------------------------------- */
+const API_WINDOW_MS = 5 * 60 * 1000;
+const AUTH_WINDOW_MS = 10 * 60 * 1000;
+const AUTH_FAILURE_LIMIT = 12;
+const buckets = new Map();
+
+function clientIp(req) {
+  // Vercel sets x-real-ip at the edge. Prefer it, then the first forwarded hop.
+  const real = req.headers['x-real-ip'];
+  if (real) return String(real).trim();
+  const forwarded = req.headers['x-forwarded-for'];
+  if (forwarded) return String(forwarded).split(',')[0].trim();
+  return (req.socket && req.socket.remoteAddress) || 'unknown';
+}
+
+function bucketFor(key) {
+  const now = Date.now();
+  let bucket = buckets.get(key);
+  if (!bucket || bucket.resetAt <= now) {
+    bucket = { count: 0, resetAt: now };
+    buckets.set(key, bucket);
+  }
+  return bucket;
+}
+
+function hit(key, windowMs) {
+  const bucket = bucketFor(key);
+  bucket.count += 1;
+  if (bucket.resetAt <= Date.now()) bucket.resetAt = Date.now() + windowMs;
+  if (buckets.size > 5000) {
+    const now = Date.now();
+    for (const [entryKey, entry] of buckets) {
+      if (entry.resetAt <= now) buckets.delete(entryKey);
+    }
+  }
+  return bucket;
+}
+
+function authFailureKey(req) {
+  return `authfail:${clientIp(req)}`;
+}
+
+function authRetryAfter(req) {
+  const bucket = buckets.get(authFailureKey(req));
+  if (!bucket || bucket.resetAt <= Date.now()) return 0;
+  if (bucket.count < AUTH_FAILURE_LIMIT) return 0;
+  return Math.max(1, Math.ceil((bucket.resetAt - Date.now()) / 1000));
+}
+
+function recordAuthFailure(req) {
+  const bucket = bucketFor(authFailureKey(req));
+  if (bucket.count === 0) bucket.resetAt = Date.now() + AUTH_WINDOW_MS;
+  bucket.count += 1;
+}
+
+function clearAuthFailures(req) {
+  buckets.delete(authFailureKey(req));
+}
+
+function isCredentialPath(pathname) {
+  return pathname.startsWith('/api/host')
+    || pathname.startsWith('/api/team/')
+    || pathname === '/api/teams/join'
+    || /^\/api\/tournaments\/[A-Za-z0-9-]+$/.test(pathname);
+}
 
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
@@ -162,6 +232,15 @@ function updateTournamentSettings(tournament, body) {
   }
   const statuses = ['draft', 'registration', 'group_stage', 'knockout', 'completed'];
   const status = body.status !== undefined && statuses.includes(body.status) ? body.status : tournament.status;
+  if (status === 'completed' && tournament.status !== 'completed') {
+    const final = db.prepare(`
+      SELECT * FROM matches WHERE tournament_id = ? AND stage = 'final'
+      ORDER BY bracket_round DESC, bracket_slot DESC LIMIT 1
+    `).get(tournament.id);
+    if (!final || !domain.matchWinner(final)) {
+      throw domain.httpError(409, 'A tournament can only be marked complete after the final has a winner.');
+    }
+  }
   const groupCount = body.groupCount !== undefined ? Number(body.groupCount) : tournament.group_count;
   if (!Number.isInteger(groupCount) || groupCount < 1 || groupCount > 8) throw domain.httpError(400, 'Group count must be between 1 and 8.');
   if (groupCount !== tournament.group_count) {
@@ -178,12 +257,17 @@ function updateTournamentSettings(tournament, body) {
   for (const [label, value] of [['Win points', win], ['Draw points', draw], ['Loss points', loss]]) {
     if (!Number.isInteger(value) || value < 0 || value > 20) throw domain.httpError(400, `${label} must be between 0 and 20.`);
   }
+  const minutes = body.matchMinutes !== undefined ? Number(body.matchMinutes) : domain.matchMinutes(tournament);
+  if (!Number.isInteger(minutes) || minutes < 10 || minutes > 180) throw domain.httpError(400, 'Match length must be between 10 and 180 minutes.');
+  const rest = body.restMinutes !== undefined ? Number(body.restMinutes) : domain.restMinutes(tournament);
+  if (!Number.isInteger(rest) || rest < 0 || rest > 180) throw domain.httpError(400, 'Minimum rest must be between 0 and 180 minutes.');
 
   db.prepare(`
     UPDATE tournaments SET name = ?, format = ?, status = ?, group_count = ?, qualifiers_per_group = ?,
-      points_win = ?, points_draw = ?, points_loss = ?, updated_at = ?
+      points_win = ?, points_draw = ?, points_loss = ?, match_minutes = ?, rest_minutes = ?, updated_at = ?
     WHERE id = ?
-  `).run(name, format, status, groupCount, qualifiers, win, draw, loss, domain.nowISO(), tournament.id);
+  `).run(name, format, status, groupCount, qualifiers, win, draw, loss, minutes, rest, domain.nowISO(), tournament.id);
+  domain.logActivity(tournament.id, 'Settings updated', `${name} · ${format === 'knockout' ? 'knockout only' : 'groups + knockout'}`);
   return domain.getTournamentById(tournament.id);
 }
 
@@ -288,6 +372,15 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { ok: true });
   }
 
+  if (pathname === '/api/host/rotate-host-code' && method === 'POST') {
+    const tournament = domain.requireHost(req);
+    const rotated = domain.rotateHostCode(tournament);
+    return sendJson(res, 200, {
+      hostCode: rotated.hostCode,
+      view: viewFor(rotated.tournament, 'host')
+    });
+  }
+
   if (pathname === '/api/host/export' && method === 'GET') {
     const tournament = domain.requireHost(req);
     const teams = domain.getTeams(tournament.id);
@@ -297,6 +390,7 @@ async function handleApi(req, res, url) {
       teams,
       venues: domain.getVenues(tournament.id),
       matches: domain.getMatches(tournament.id),
+      activity: domain.getActivity(tournament.id, 100),
       view: viewFor(tournament, 'host')
     };
     const body = JSON.stringify(payload, null, 2);
@@ -330,6 +424,7 @@ async function handleApi(req, res, url) {
       String(body.captainName || '').slice(0, 80), String(body.captainPhone || '').slice(0, 30), status, group, now, now);
     if (Array.isArray(body.players)) domain.savePlayers(id, body.players);
     domain.touchTournament(tournament.id);
+    domain.logActivity(tournament.id, 'Team added by host', name);
     return sendJson(res, 201, viewFor(tournament, 'host'));
   }
 
@@ -358,8 +453,22 @@ async function handleApi(req, res, url) {
 
   if (m && method === 'DELETE') {
     const { tournament, team } = getHostTeam(req, m[1]);
+    const references = db.prepare(`
+      SELECT * FROM matches WHERE tournament_id = ? AND (team_a_id = ? OR team_b_id = ?)
+    `).all(tournament.id, team.id, team.id);
+    const protectedMatch = references.find((match) =>
+      match.stage !== 'group' || match.status === 'finished' || match.status === 'live');
+    if (protectedMatch) {
+      throw domain.httpError(409, protectedMatch.stage !== 'group'
+        ? 'This team is part of the knockout bracket. Reset the bracket before deleting it.'
+        : 'This team has a result recorded. Reopen or delete those matches before deleting the team.');
+    }
+    // Only unplayed group fixtures are safe to remove alongside the team.
+    const remove = db.prepare('DELETE FROM matches WHERE id = ?');
+    for (const match of references) remove.run(match.id);
     db.prepare('DELETE FROM teams WHERE id = ?').run(team.id);
     domain.touchTournament(tournament.id);
+    domain.logActivity(tournament.id, 'Team deleted', `${team.name}${references.length ? ` and ${references.length} scheduled fixture(s)` : ''}.`);
     return sendJson(res, 200, viewFor(tournament, 'host'));
   }
 
@@ -367,13 +476,18 @@ async function handleApi(req, res, url) {
   if (pathname === '/api/host/draw-groups' && method === 'POST') {
     const tournament = domain.requireHost(req);
     const body = await readBody(req);
-    const result = domain.drawGroups(tournament, body.groupCount, body.qualifiersPerGroup);
+    const result = domain.drawGroups(tournament, body.groupCount, body.qualifiersPerGroup, {
+      acknowledgeResults: body.acknowledgeResults === true
+    });
     return sendJson(res, 200, { ...result, view: viewFor(domain.getTournamentById(tournament.id), 'host') });
   }
 
   if (pathname === '/api/host/group-fixtures' && method === 'POST') {
     const tournament = domain.requireHost(req);
-    const result = domain.generateGroupFixtures(tournament);
+    const body = await readBody(req);
+    const result = domain.generateGroupFixtures(tournament, {
+      acknowledgeResults: body.acknowledgeResults === true
+    });
     return sendJson(res, 200, { ...result, view: viewFor(domain.getTournamentById(tournament.id), 'host') });
   }
 
@@ -386,16 +500,26 @@ async function handleApi(req, res, url) {
       const view = viewFor(tournament, 'host');
       ids = view.qualifiers.map((entry) => entry.id);
     }
-    const result = domain.generateKnockout(tournament, ids);
+    const result = domain.generateKnockout(tournament, ids, {
+      acknowledgeResults: body.acknowledgeResults === true
+    });
     return sendJson(res, 200, { ...result, view: viewFor(domain.getTournamentById(tournament.id), 'host') });
   }
 
   if (pathname === '/api/host/knockout/reset' && method === 'POST') {
     const tournament = domain.requireHost(req);
+    const body = await readBody(req);
+    const finished = db.prepare(`
+      SELECT COUNT(*) AS count FROM matches WHERE tournament_id = ? AND stage != 'group' AND status = 'finished'
+    `).get(tournament.id).count;
+    if (finished > 0 && body.acknowledgeResults !== true) {
+      throw domain.httpError(409, 'Finished knockout results would be lost. Confirm the reset before continuing.');
+    }
     db.prepare("DELETE FROM matches WHERE tournament_id = ? AND stage != 'group'").run(tournament.id);
     const hasGroup = db.prepare("SELECT 1 FROM matches WHERE tournament_id = ? AND stage = 'group' LIMIT 1").get(tournament.id);
     db.prepare('UPDATE tournaments SET status = ?, updated_at = ? WHERE id = ?')
       .run(hasGroup ? 'group_stage' : 'registration', domain.nowISO(), tournament.id);
+    domain.logActivity(tournament.id, 'Knockout bracket reset', finished ? `${finished} finished result(s) removed.` : 'Bracket removed.');
     return sendJson(res, 200, viewFor(domain.getTournamentById(tournament.id), 'host'));
   }
 
@@ -417,12 +541,17 @@ async function handleApi(req, res, url) {
 
   if (m && method === 'DELETE') {
     const { tournament, match } = getHostMatch(req, m[1]);
+    const body = await readBody(req);
+    if (match.status === 'finished' && body.acknowledgeResult !== true) {
+      throw domain.httpError(409, 'This match has a recorded result. Confirm that you want to delete it.');
+    }
     db.prepare('DELETE FROM matches WHERE id = ?').run(match.id);
     if (match.stage !== 'group') {
       domain.syncKnockout(tournament.id);
       domain.syncTournamentCompletion(tournament.id);
     }
     domain.touchTournament(tournament.id);
+    domain.logActivity(tournament.id, 'Match deleted', `${domain.stageLabel(match.stage)}${match.status === 'finished' ? ' · result removed' : ''}.`);
     return sendJson(res, 200, viewFor(tournament, 'host'));
   }
 
@@ -477,22 +606,54 @@ async function handleApi(req, res, url) {
   return sendError(res, 404, 'API route not found.');
 }
 
-function persistBeforeResponse(res) {
+function persistBeforeResponse(res, release) {
+  const originalWriteHead = res.writeHead.bind(res);
   const originalEnd = res.end.bind(res);
+  let captured = null;
   let ending = false;
+  let released = false;
+
+  const releaseOnce = () => {
+    if (!release || released) return;
+    released = true;
+    Promise.resolve(release()).catch((err) => console.error('[storage] Could not release the write lock.', err));
+  };
+
+  res.writeHead = function captureHead(status, headers) {
+    captured = { status: Number(status) || 200, headers: headers || {} };
+    return res;
+  };
+
   res.end = function endAfterPersist(chunk, encoding, callback) {
     if (ending) return originalEnd(chunk, encoding, callback);
     ending = true;
-    const status = Number(res.statusCode || 200);
-    if (status >= 400) return originalEnd(chunk, encoding, callback);
-    let timer = null;
-    const timeout = new Promise((resolve) => { timer = setTimeout(resolve, 10000); });
-    Promise.race([persist(), timeout])
-      .catch((err) => console.error('[storage] Could not save changes.', err))
-      .finally(() => {
-        if (timer) clearTimeout(timer);
+    res.__matchdayEnding = true;
+    const head = captured || { status: Number(res.statusCode) || 200, headers: {} };
+
+    if (head.status >= 400) {
+      originalWriteHead(head.status, head.headers);
+      releaseOnce();
+      return originalEnd(chunk, encoding, callback);
+    }
+
+    persist()
+      .then(() => {
+        originalWriteHead(head.status, head.headers);
         originalEnd(chunk, encoding, callback);
-      });
+      })
+      .catch((err) => {
+        console.error('[storage] Could not save changes.', err);
+        // Never tell the client a write succeeded when the snapshot did not.
+        const body = JSON.stringify({ error: 'Your change could not be saved. Please try again.' });
+        originalWriteHead(503, {
+          ...SECURITY_HEADERS,
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(body),
+          'Cache-Control': 'no-store'
+        });
+        originalEnd(body);
+      })
+      .finally(releaseOnce);
     return res;
   };
 }
@@ -505,11 +666,52 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname.startsWith('/api/')) {
+    const ip = clientIp(req);
+    const traffic = hit(`api:${ip}`, API_WINDOW_MS);
+    if (traffic.count > 1200) {
+      const retry = Math.max(1, Math.ceil((traffic.resetAt - Date.now()) / 1000));
+      res.setHeader('Retry-After', String(retry));
+      return sendError(res, 429, 'Too many requests. Please wait a moment and try again.');
+    }
+
+    const credentialPath = isCredentialPath(url.pathname);
+    if (credentialPath) {
+      const retry = authRetryAfter(req);
+      if (retry) {
+        res.setHeader('Retry-After', String(retry));
+        return sendError(res, 429, `Too many failed attempts. Try again in ${Math.ceil(retry / 60)} minute(s).`);
+      }
+      res.on('finish', () => {
+        if (res.statusCode === 401 || res.statusCode === 404) recordAuthFailure(req);
+        else if (res.statusCode >= 200 && res.statusCode < 400) clearAuthFailures(req);
+      });
+    }
+
     const mutating = !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
-    if (mutating) persistBeforeResponse(res);
     try {
-      await handleApi(req, res, url);
-      if (!res.writableEnded && !res.headersSent) sendError(res, 404, 'API route not found.');
+      if (mutating) {
+        const release = await acquireLock();
+        try {
+          // Serialise every write: read the newest snapshot, apply the change,
+          // upload it, and only then let the next writer in.
+          await refresh();
+          persistBeforeResponse(res, release);
+          await handleApi(req, res, url);
+          if (!res.writableEnded && !res.headersSent && !res.__matchdayEnding) sendError(res, 404, 'API route not found.');
+        } catch (err) {
+          await release();
+          throw err;
+        }
+      } else {
+        // Warm instances may hold an older copy than the newest snapshot.
+        try {
+          await refresh();
+        } catch (err) {
+          console.error('[storage] Could not refresh before a read.', err);
+        }
+        await handleApi(req, res, url);
+        if (!res.writableEnded && !res.headersSent) sendError(res, 404, 'API route not found.');
+      }
     } catch (err) {
       const status = err.status || 500;
       if (status >= 500) console.error(`[api] ${req.method} ${url.pathname}`, err);
@@ -517,7 +719,7 @@ const server = http.createServer(async (req, res) => {
         err.code === 'SQLITE_READONLY' ||
         /readonly|read-only|attempt to write a readonly/i.test(String(err.message || ''))
       );
-      if (!res.writableEnded && !res.headersSent) {
+      if (!res.writableEnded && !res.headersSent && !res.__matchdayEnding) {
         if (readOnly) {
           sendError(res, 503, 'This deployment cannot save changes because its storage is read-only. See DEPLOYMENT.md to connect a persistent database.');
         } else {
@@ -534,8 +736,10 @@ const server = http.createServer(async (req, res) => {
 (async () => {
   try {
     await ready();
-    const seeded = seedDemo();
-    if (seeded) await persist();
+    seedDemo();
+    // Always write once at boot so legacy plaintext snapshots are replaced
+    // with an encrypted copy and then deleted.
+    await persist();
     server.listen(PORT, HOST, () => {
       console.log(`\n  Matchday is running`);
       console.log(`  Local:   http://localhost:${PORT}`);

@@ -105,13 +105,19 @@ Host (send `x-host-code`):
 - `POST /api/host/matches`, `PATCH | DELETE /api/host/matches/:id`
 - `POST /api/host/auto-schedule`
 - `POST /api/host/venues`, `PATCH | DELETE /api/host/venues/:id`
+- `POST /api/host/rotate-host-code`
 
 ## Notes
 
-- Host codes, team codes and captain phone numbers are never included in public responses.
-- Locally the database uses WAL mode and foreign keys. On Vercel it uses a single-file journal and saves a snapshot to Vercel Blob after each write. Use the **Download backup** action in Settings for a JSON snapshot.
+- Host codes, team codes and captain phone numbers are never included in public responses. The host's action log is host-only as well.
+- New host, team and public codes use six random characters; older four-character codes keep working. Host codes can be rotated from Settings.
+- Every kickoff is checked for venue clashes and the tournament's minimum rest. Match length and rest are configurable in Settings and are used by auto-scheduling.
+- Destructive actions (redrawing groups, regenerating fixtures or the bracket, resetting the bracket, overwriting a result, deleting a finished match) need an explicit confirmation, and the server rejects them without the acknowledgement flag.
+- A team that appears in a knockout match or in a finished/live match cannot be deleted; unplayed group fixtures are removed with it.
+- Locally the database uses WAL mode and foreign keys. On Vercel it uses a single-file journal and saves an **AES-256-GCM encrypted** snapshot to Vercel Blob after each write. Use the **Download backup** action in Settings for a JSON snapshot.
+- Failed host/team/public code attempts are rate-limited per IP, alongside a general API limit.
 - Kickoff times are stored as UTC and displayed in the viewer's local timezone, so a captain in another city sees the correct local kickoff. Schedule matches from the timezone where the tournament is being played.
-- On Vercel, concurrent writes are last-write-wins. That is fine for a single class or office tournament; see `DEPLOYMENT.md` for the trade-off and the migration path to a transactional database.
+- On Vercel, writes are serialised with a Blob lock and each writer refreshes the newest snapshot before applying its change, so two instances no longer blindly overwrite each other. See `DEPLOYMENT.md` for the remaining trade-offs and the migration path to a transactional database.
 
 ## Credits
 

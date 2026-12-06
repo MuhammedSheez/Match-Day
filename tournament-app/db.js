@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -12,11 +13,20 @@ const REMOTE = IS_VERCEL && HAS_BLOB && !process.env.DATA_DIR;
 const DATA_DIR = process.env.DATA_DIR
   || (IS_VERCEL ? path.join(os.tmpdir(), 'matchday-data') : path.join(__dirname, 'data'));
 const dbPath = path.join(DATA_DIR, 'matchday.db');
-const SNAPSHOT_PREFIX = 'matchday/db-';
+
+// Snapshots are encrypted before they leave the process, so even a guessed or
+// leaked blob URL only ever exposes ciphertext. The legacy prefix is kept only
+// so an older deployed snapshot can be read once and then deleted.
+const SNAPSHOT_PREFIX = 'matchday/secure/db-';
+const LEGACY_PREFIX = 'matchday/db-';
+const LOCK_PATH = 'matchday/secure/lock';
 const KEEP_SNAPSHOTS = 2;
+const ENC_MAGIC = Buffer.from('MDDB1', 'utf8');
+const LOCK_STALE_MS = 45000;
+const LOCK_WAIT_MS = 6000;
 
 let realDb = null;
-let latestSnapshotUrl = null;
+let latestSnapshotPath = null;
 let readyPromise = null;
 let downloadedSnapshot = false;
 
@@ -30,6 +40,17 @@ const db = new Proxy({}, {
 
 function ensureDir() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function ensureColumn(table, column, definition) {
+  const columns = realDb.prepare(`PRAGMA table_info(${table})`).all();
+  if (!columns.some((entry) => entry.name === column)) {
+    realDb.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
 }
 
 function openDatabase() {
@@ -58,6 +79,8 @@ function openDatabase() {
       points_win INTEGER NOT NULL DEFAULT 3,
       points_draw INTEGER NOT NULL DEFAULT 1,
       points_loss INTEGER NOT NULL DEFAULT 0,
+      match_minutes INTEGER NOT NULL DEFAULT 90,
+      rest_minutes INTEGER NOT NULL DEFAULT 30,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -114,11 +137,30 @@ function openDatabase() {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS activity_log (
+      id TEXT PRIMARY KEY,
+      tournament_id TEXT NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
+      action TEXT NOT NULL,
+      detail TEXT,
+      created_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_teams_tournament ON teams(tournament_id);
     CREATE INDEX IF NOT EXISTS idx_players_team ON players(team_id);
     CREATE INDEX IF NOT EXISTS idx_matches_tournament ON matches(tournament_id);
     CREATE INDEX IF NOT EXISTS idx_venues_tournament ON venues(tournament_id);
+    CREATE INDEX IF NOT EXISTS idx_activity_tournament ON activity_log(tournament_id, created_at);
   `);
+
+  // Older databases predate scheduling settings; add them in place.
+  ensureColumn('tournaments', 'match_minutes', 'INTEGER NOT NULL DEFAULT 90');
+  ensureColumn('tournaments', 'rest_minutes', 'INTEGER NOT NULL DEFAULT 30');
+}
+
+function closeDatabase() {
+  if (!realDb) return;
+  try { realDb.close(); } catch { /* already closed */ }
+  realDb = null;
 }
 
 function blobSdk() {
@@ -130,20 +172,84 @@ function sortNewestFirst(blobs) {
   return blobs.slice().sort((a, b) => new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime());
 }
 
-async function downloadLatestSnapshot() {
-  ensureDir();
+function snapshotSecret() {
+  return process.env.SNAPSHOT_SECRET
+    || process.env.BLOB_READ_WRITE_TOKEN
+    || process.env.VERCEL_OIDC_TOKEN
+    || '';
+}
+
+function deriveSnapshotKey(salt) {
+  const secret = snapshotSecret();
+  if (!secret) {
+    throw new Error('Snapshot encryption needs SNAPSHOT_SECRET or BLOB_READ_WRITE_TOKEN in the environment.');
+  }
+  return Buffer.from(crypto.hkdfSync('sha256', secret, salt, 'matchday-snapshot-v1', 32));
+}
+
+function encryptSnapshot(buffer) {
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const key = deriveSnapshotKey(salt);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ciphertext = Buffer.concat([cipher.update(buffer), cipher.final()]);
+  return Buffer.concat([ENC_MAGIC, salt, iv, cipher.getAuthTag(), ciphertext]);
+}
+
+function decryptSnapshot(buffer) {
+  if (!buffer.subarray(0, ENC_MAGIC.length).equals(ENC_MAGIC)) {
+    return { data: buffer, encrypted: false };
+  }
+  const saltStart = ENC_MAGIC.length;
+  const salt = buffer.subarray(saltStart, saltStart + 16);
+  const iv = buffer.subarray(saltStart + 16, saltStart + 28);
+  const tag = buffer.subarray(saltStart + 28, saltStart + 44);
+  const ciphertext = buffer.subarray(saltStart + 44);
+  const key = deriveSnapshotKey(salt);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  const data = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  return { data, encrypted: true };
+}
+
+async function listNewest(prefix) {
   const { list } = blobSdk();
-  const { blobs } = await list({ prefix: SNAPSHOT_PREFIX, limit: 1000 });
-  if (!blobs || !blobs.length) return false;
-  const latest = sortNewestFirst(blobs)[0];
-  const res = await fetch(latest.url, { cache: 'no-store' });
+  const { blobs } = await list({ prefix, limit: 1000 });
+  return sortNewestFirst(blobs || [])[0] || null;
+}
+
+async function fetchSnapshot(entry) {
+  const res = await fetch(entry.url, { cache: 'no-store' });
   if (!res.ok) throw new Error(`Snapshot download failed with HTTP ${res.status}.`);
-  const buffer = Buffer.from(await res.arrayBuffer());
-  if (!buffer.length) throw new Error('Snapshot download was empty.');
+  const raw = Buffer.from(await res.arrayBuffer());
+  if (!raw.length) throw new Error('Snapshot download was empty.');
+  return decryptSnapshot(raw);
+}
+
+function writeDatabaseFile(buffer) {
+  ensureDir();
   const tempPath = `${dbPath}.download`;
   fs.writeFileSync(tempPath, buffer);
   fs.renameSync(tempPath, dbPath);
-  latestSnapshotUrl = latest.url;
+}
+
+async function downloadLatestSnapshot() {
+  ensureDir();
+  let entry = await listNewest(SNAPSHOT_PREFIX);
+  let legacy = false;
+  if (!entry) {
+    entry = await listNewest(LEGACY_PREFIX);
+    legacy = Boolean(entry);
+  }
+  if (!entry) return false;
+
+  const { data, encrypted } = await fetchSnapshot(entry);
+  writeDatabaseFile(data);
+  latestSnapshotPath = entry.pathname;
+  downloadedSnapshot = true;
+  if (legacy || !encrypted) {
+    console.warn('[storage] Restored a legacy plaintext snapshot. It will be replaced with an encrypted copy.');
+  }
   return true;
 }
 
@@ -185,6 +291,84 @@ function ready() {
   return readyPromise;
 }
 
+/**
+ * Re-read the newest snapshot under the cross-instance lock. This turns the
+ * last-write-wins blob model into a serialised read-modify-write cycle.
+ */
+async function refresh() {
+  if (!REMOTE || !realDb) return false;
+  const entry = await listNewest(SNAPSHOT_PREFIX);
+  if (!entry || entry.pathname === latestSnapshotPath) return false;
+
+  const { data } = await fetchSnapshot(entry);
+  closeDatabase();
+  try {
+    writeDatabaseFile(data);
+  } catch (err) {
+    openDatabase();
+    throw err;
+  }
+  openDatabase();
+  latestSnapshotPath = entry.pathname;
+  downloadedSnapshot = true;
+  console.log('[storage] Refreshed the local database from the newest snapshot.');
+  return true;
+}
+
+async function acquireLock() {
+  if (!REMOTE) return async () => {};
+  const { put, list, del } = blobSdk();
+  const token = crypto.randomBytes(8).toString('hex');
+  const started = Date.now();
+
+  while (Date.now() - started < LOCK_WAIT_MS) {
+    try {
+      const lock = await put(LOCK_PATH, JSON.stringify({ token, at: new Date().toISOString() }), {
+        access: 'public',
+        addRandomSuffix: false,
+        allowOverwrite: false,
+        contentType: 'application/json',
+        cacheControlMaxAge: 0
+      });
+      let released = false;
+      return async () => {
+        if (released) return;
+        released = true;
+        try {
+          // Only delete the lock if it is still ours. If the lock went stale and
+          // another instance took it over, deleting blindly would free their
+          // lock and allow two writers into the same read-modify-write cycle.
+          const current = await list({ prefix: LOCK_PATH, limit: 10 });
+          const entry = (current.blobs || []).find((item) => item.pathname === LOCK_PATH);
+          if (!entry) return;
+          const res = await fetch(entry.url, { cache: 'no-store' });
+          if (res.ok) {
+            const body = await res.json().catch(() => null);
+            if (body && body.token && body.token !== token) return;
+          }
+          await del(entry.url || lock.url || LOCK_PATH);
+        } catch (err) {
+          console.error('[storage] Could not release the write lock.', err);
+        }
+      };
+    } catch (err) {
+      try {
+        const { blobs } = await list({ prefix: LOCK_PATH, limit: 10 });
+        const lock = (blobs || []).find((entry) => entry.pathname === LOCK_PATH);
+        if (lock && Date.now() - new Date(lock.uploadedAt).getTime() > LOCK_STALE_MS) {
+          await del(lock.url).catch(() => {});
+          continue;
+        }
+      } catch { /* retry below */ }
+      await delay(120 + Math.floor(Math.random() * 180));
+    }
+  }
+
+  const err = new Error('Another change is being saved right now. Please try again in a moment.');
+  err.status = 503;
+  throw err;
+}
+
 async function writeSnapshot() {
   if (!REMOTE || !realDb) return;
   const { put, list, del } = blobSdk();
@@ -194,24 +378,36 @@ async function writeSnapshot() {
     // DELETE journal mode has nothing to checkpoint.
   }
   const buffer = fs.readFileSync(dbPath);
-  const pathname = `${SNAPSHOT_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2, 8)}.db`;
-  const blob = await put(pathname, buffer, {
+  const encrypted = encryptSnapshot(buffer);
+  const pathname = `${SNAPSHOT_PREFIX}${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db.enc`;
+  const blob = await put(pathname, encrypted, {
+    // The payload is encrypted, so a public blob URL only exposes ciphertext.
     access: 'public',
     addRandomSuffix: false,
     allowOverwrite: true,
-    contentType: 'application/x-sqlite3',
+    contentType: 'application/octet-stream',
     cacheControlMaxAge: 60
   });
-  latestSnapshotUrl = blob.url;
+  latestSnapshotPath = blob.pathname || pathname;
 
   try {
     const { blobs } = await list({ prefix: SNAPSHOT_PREFIX, limit: 1000 });
-    const old = sortNewestFirst(blobs).slice(KEEP_SNAPSHOTS);
+    const old = sortNewestFirst(blobs || []).slice(KEEP_SNAPSHOTS);
     await Promise.all(old.map((entry) => del(entry.url).catch((err) => {
       console.error('[storage] Could not delete an old snapshot.', err);
     })));
   } catch (err) {
     console.error('[storage] Could not prune old snapshots.', err);
+  }
+
+  // Remove every legacy plaintext snapshot now that an encrypted copy exists.
+  try {
+    const { blobs } = await list({ prefix: LEGACY_PREFIX, limit: 1000 });
+    await Promise.all((blobs || []).map((entry) => del(entry.url).catch((err) => {
+      console.error('[storage] Could not delete a legacy plaintext snapshot.', err);
+    })));
+  } catch (err) {
+    console.error('[storage] Could not list legacy snapshots.', err);
   }
 }
 
@@ -224,12 +420,14 @@ function persist() {
 }
 
 function storageInfo() {
-  // Never expose the snapshot URL: it is a public blob that contains host codes.
+  // Never expose the snapshot URL: it points at an encrypted blob.
   return {
     mode: REMOTE ? 'vercel-blob' : 'sqlite-file',
     durable: REMOTE,
-    path: REMOTE ? 'Vercel Blob snapshot' : dbPath,
-    hasSnapshot: Boolean(latestSnapshotUrl),
+    path: REMOTE ? 'Encrypted Vercel Blob snapshot' : dbPath,
+    encrypted: REMOTE,
+    serializedWrites: REMOTE,
+    hasSnapshot: Boolean(latestSnapshotPath),
     restoredFromSnapshot: downloadedSnapshot
   };
 }
@@ -252,7 +450,11 @@ module.exports = {
   DATA_DIR,
   transaction,
   ready,
+  refresh,
   persist,
+  acquireLock,
   storageInfo,
+  encryptSnapshot,
+  decryptSnapshot,
   REMOTE
 };

@@ -23,6 +23,24 @@ function nowISO() {
   return new Date().toISOString();
 }
 
+function logActivity(tournamentId, action, detail = '') {
+  try {
+    db.prepare(`
+      INSERT INTO activity_log (id, tournament_id, action, detail, created_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(uid('log'), tournamentId, String(action).slice(0, 80), String(detail || '').slice(0, 300), nowISO());
+  } catch (err) {
+    console.error('[activity] Could not record an activity entry.', err);
+  }
+}
+
+function getActivity(tournamentId, limit = 20) {
+  return db.prepare(`
+    SELECT * FROM activity_log WHERE tournament_id = ?
+    ORDER BY created_at DESC LIMIT ?
+  `).all(tournamentId, Math.max(1, Math.min(100, Number(limit) || 20)));
+}
+
 function randomToken(length = 4) {
   let out = '';
   for (let i = 0; i < length; i += 1) {
@@ -42,16 +60,19 @@ function slugToken(name, length = 5) {
 
 function uniqueTeamCode(name) {
   const base = slugToken(name, 5);
+  // Six random characters make team codes impractical to guess by hand.
   for (let i = 0; i < 60; i += 1) {
-    const code = `${base}-${randomToken(4)}`;
+    const code = `${base}-${randomToken(6)}`;
     if (!db.prepare('SELECT 1 FROM teams WHERE code = ?').get(code)) return code;
   }
   return `TEAM-${randomToken(8)}`;
 }
 
 function uniqueTournamentCode(prefix) {
+  // Six random characters from a 32-symbol alphabet gives ~1 billion values,
+  // while legacy four-character codes continue to work.
   for (let i = 0; i < 80; i += 1) {
-    const code = `${prefix}-${randomToken(4)}`;
+    const code = `${prefix}-${randomToken(6)}`;
     const hostClash = db.prepare('SELECT 1 FROM tournaments WHERE host_code = ?').get(code);
     const publicClash = db.prepare('SELECT 1 FROM tournaments WHERE public_code = ?').get(code);
     if (!hostClash && !publicClash) return code;
@@ -118,6 +139,67 @@ function parseDate(value) {
 
 function stageLabel(stage) {
   return STAGE_LABELS[stage] || stage;
+}
+
+function matchMinutes(tournament) {
+  const value = Number(tournament && tournament.match_minutes);
+  return Number.isInteger(value) && value >= 1 ? value : 90;
+}
+
+function restMinutes(tournament) {
+  const value = Number(tournament && tournament.rest_minutes);
+  return Number.isInteger(value) && value >= 0 ? value : 30;
+}
+
+function matchWindow(match, tournament) {
+  if (!match || !match.kickoff) return null;
+  const start = new Date(match.kickoff).getTime();
+  if (Number.isNaN(start)) return null;
+  return { start, end: start + matchMinutes(tournament) * 60000 };
+}
+
+function windowsOverlap(a, b) {
+  return a.start < b.end && b.start < a.end;
+}
+
+function restConflict(a, b, restMs) {
+  return a.start < b.end + restMs && b.start < a.end + restMs;
+}
+
+/**
+ * Reject a kickoff that double-books a venue or leaves a team with less than
+ * the tournament's minimum rest. `excludeId` lets an existing match move.
+ */
+function assertScheduleConflict(tournament, candidate, excludeId = null) {
+  if (!candidate.kickoff) return;
+  const start = new Date(candidate.kickoff).getTime();
+  if (Number.isNaN(start)) return;
+  const window = { start, end: start + matchMinutes(tournament) * 60000 };
+  const restMs = restMinutes(tournament) * 60000;
+  const teams = new Set([candidate.teamAId, candidate.teamBId].filter(Boolean));
+  const existing = db.prepare(`
+    SELECT * FROM matches WHERE tournament_id = ? AND kickoff IS NOT NULL AND status != 'bye'
+  `).all(tournament.id);
+
+  for (const match of existing) {
+    if (excludeId && match.id === excludeId) continue;
+    const other = matchWindow(match, tournament);
+    if (!other) continue;
+
+    if (candidate.venueId && match.venue_id === candidate.venueId && windowsOverlap(window, other)) {
+      throw httpError(409, 'That venue is already booked for another match at that time. Choose a later kickoff or a different venue.');
+    }
+
+    const shared = [match.team_a_id, match.team_b_id].find((id) => id && teams.has(id));
+    if (shared && restConflict(window, other, restMs)) {
+      const team = db.prepare('SELECT name FROM teams WHERE id = ?').get(shared);
+      throw httpError(409, `${team ? team.name : 'That team'} needs at least ${restMinutes(tournament)} minutes between matches.`);
+    }
+  }
+}
+
+function requireAcknowledgement(condition, message) {
+  if (condition) throw httpError(409, message);
 }
 
 function roundStage(totalRounds, round) {
@@ -402,6 +484,8 @@ function buildView(tournament, opts = {}) {
       hostCode: isHost ? tournament.host_code : undefined,
       groupCount: tournament.group_count,
       qualifiersPerGroup: tournament.qualifiers_per_group,
+      matchMinutes: matchMinutes(tournament),
+      restMinutes: restMinutes(tournament),
       points: {
         win: tournament.points_win,
         draw: tournament.points_draw,
@@ -417,6 +501,7 @@ function buildView(tournament, opts = {}) {
     matches: serializedMatches,
     bracket,
     qualifiers,
+    activity: isHost ? getActivity(tournament.id, 20) : undefined,
     nextMatch
   };
 }
@@ -448,6 +533,7 @@ function createTournament({ name, format, hostName }) {
     VALUES (?, ?, ?, 'registration', ?, ?, 2, 2, 3, 1, 0, ?, ?)
   `).run(id, cleanName, cleanFormat, hostCode, publicCode, now, now);
   const tournament = getTournamentById(id);
+  logActivity(id, 'Tournament created', `${cleanName} · ${cleanFormat === 'knockout' ? 'knockout only' : 'groups + knockout'}`);
   return { tournament, hostCode, publicCode, hostName: hostName || '' };
 }
 
@@ -472,6 +558,7 @@ function joinTeam({ publicCode, teamName, captainName, captainPhone, players }) 
 
   if (Array.isArray(players)) savePlayers(id, players);
   touchTournament(tournament.id);
+  logActivity(tournament.id, 'Team registered', `${cleanName} is waiting for approval.`);
   return { team: db.prepare('SELECT * FROM teams WHERE id = ?').get(id), tournament };
 }
 
@@ -499,9 +586,14 @@ function normalizeShirt(value) {
   return number;
 }
 
-function drawGroups(tournament, groupCount, qualifiersPerGroup) {
+function drawGroups(tournament, groupCount, qualifiersPerGroup, options = {}) {
   const count = Number(groupCount);
   if (!Number.isInteger(count) || count < 1 || count > 8) throw httpError(400, 'Group count must be between 1 and 8.');
+  const finished = db.prepare(`
+    SELECT COUNT(*) AS count FROM matches WHERE tournament_id = ? AND stage = 'group' AND status = 'finished'
+  `).get(tournament.id).count;
+  requireAcknowledgement(finished > 0 && !options.acknowledgeResults,
+    'Group results already exist. Confirm that you want to discard them before redrawing the groups.');
   const qualifiers = qualifiersPerGroup === undefined || qualifiersPerGroup === null || qualifiersPerGroup === ''
     ? tournament.qualifiers_per_group
     : Number(qualifiersPerGroup);
@@ -529,6 +621,7 @@ function drawGroups(tournament, groupCount, qualifiersPerGroup) {
     db.prepare('UPDATE tournaments SET group_count = ?, qualifiers_per_group = ?, updated_at = ? WHERE id = ?')
       .run(count, qualifiers, now, tournament.id);
   });
+  logActivity(tournament.id, 'Groups drawn', `${shuffled.length} teams across ${count} groups.`);
   return { groups: count, qualifiers, teams: shuffled.length };
 }
 
@@ -553,8 +646,13 @@ function roundRobin(teamIds) {
   return rounds;
 }
 
-function generateGroupFixtures(tournament) {
+function generateGroupFixtures(tournament, options = {}) {
   if (tournament.format === 'knockout') throw httpError(400, 'This tournament is knockout only.');
+  const finished = db.prepare(`
+    SELECT COUNT(*) AS count FROM matches WHERE tournament_id = ? AND stage = 'group' AND status = 'finished'
+  `).get(tournament.id).count;
+  requireAcknowledgement(finished > 0 && !options.acknowledgeResults,
+    'Finished group results would be lost. Confirm the regeneration before continuing.');
   const approved = db.prepare(`
     SELECT * FROM teams WHERE tournament_id = ? AND status = 'approved' AND group_name IS NOT NULL
     ORDER BY group_name, created_at
@@ -587,10 +685,16 @@ function generateGroupFixtures(tournament) {
     }
     db.prepare("UPDATE tournaments SET status = CASE WHEN status IN ('draft','registration') THEN 'group_stage' ELSE status END, updated_at = ? WHERE id = ?").run(now, tournament.id);
   });
+  logActivity(tournament.id, 'Group fixtures generated', `${created} matches created.`);
   return { created };
 }
 
-function generateKnockout(tournament, teamIds) {
+function generateKnockout(tournament, teamIds, options = {}) {
+  const finished = db.prepare(`
+    SELECT COUNT(*) AS count FROM matches WHERE tournament_id = ? AND stage != 'group' AND status = 'finished'
+  `).get(tournament.id).count;
+  requireAcknowledgement(finished > 0 && !options.acknowledgeResults,
+    'Finished knockout results would be lost. Confirm the regeneration before continuing.');
   const ids = Array.isArray(teamIds) ? teamIds.filter(Boolean) : [];
   if (ids.length < 2) throw httpError(400, 'At least two teams are needed for a knockout bracket.');
   if (ids.length > 64) throw httpError(400, 'This bracket supports up to 64 teams.');
@@ -638,6 +742,7 @@ function generateKnockout(tournament, teamIds) {
   });
 
   syncKnockout(tournament.id);
+  logActivity(tournament.id, 'Knockout bracket generated', `${ids.length} teams across ${totalRounds} rounds.`);
   return { teams: ids.length, bracketSize: size, rounds: totalRounds };
 }
 
@@ -720,6 +825,9 @@ function createMatch(tournament, body) {
   const approved = new Set(db.prepare("SELECT id FROM teams WHERE tournament_id = ? AND status = 'approved'").all(tournament.id).map((row) => row.id));
   if (!approved.has(teamA) || !approved.has(teamB)) throw httpError(400, 'Both teams must be approved.');
   const groupName = groupMatchup(tournament, body.group || null, teamA, teamB);
+  const kickoff = parseDate(body.kickoff);
+  const venueId = body.venueId || null;
+  assertScheduleConflict(tournament, { kickoff, venueId, teamAId: teamA, teamBId: teamB });
 
   const id = uid('m');
   const now = nowISO();
@@ -730,10 +838,11 @@ function createMatch(tournament, body) {
   `).run(
     id, tournament.id, groupName, Number(body.round) || 1, teamA, teamB,
     nullableScore(body.scoreA), nullableScore(body.scoreB),
-    normalizeMatchStatus(body.status), parseDate(body.kickoff), body.venueId || null,
+    normalizeMatchStatus(body.status), kickoff, venueId,
     String(body.notes || '').slice(0, 500), now, now
   );
   touchTournament(tournament.id);
+  logActivity(tournament.id, 'Match added', groupName ? `Group ${groupName}` : 'Knockout match');
   return db.prepare('SELECT * FROM matches WHERE id = ?').get(id);
 }
 
@@ -762,11 +871,14 @@ function updateMatch(tournament, match, body) {
   const penaltyB = body.penaltyB !== undefined ? nullableScore(body.penaltyB) : match.penalty_b;
   const status = body.status !== undefined ? normalizeMatchStatus(body.status) : match.status;
 
-  if (stage !== 'group' && status === 'finished') {
-    if (scoreA === null || scoreB === null) throw httpError(400, 'Add both scores before finishing a knockout match.');
-    if (scoreA === scoreB) {
-      if (penaltyA === null || penaltyB === null) throw httpError(400, 'A knockout match cannot end level. Add the penalty shootout score.');
-      if (penaltyA === penaltyB) throw httpError(400, 'The penalty shootout needs a winner.');
+  if (status === 'finished') {
+    if (scoreA === null || scoreB === null) throw httpError(400, 'Add both scores before marking the match as full time.');
+    if (stage !== 'group') {
+      if (!teamA || !teamB) throw httpError(400, 'Both teams must be decided by the earlier rounds before this match can be finished.');
+      if (scoreA === scoreB) {
+        if (penaltyA === null || penaltyB === null) throw httpError(400, 'A knockout match cannot end level. Add the penalty shootout score.');
+        if (penaltyA === penaltyB) throw httpError(400, 'The penalty shootout needs a winner.');
+      }
     }
   }
 
@@ -782,6 +894,25 @@ function updateMatch(tournament, match, body) {
     if (!venue) throw httpError(400, 'That venue does not belong to this tournament.');
   }
 
+  assertScheduleConflict(tournament, { kickoff, venueId, teamAId: teamA, teamBId: teamB }, match.id);
+
+  const resultChanged = scoreA !== match.score_a
+    || scoreB !== match.score_b
+    || penaltyA !== match.penalty_a
+    || penaltyB !== match.penalty_b
+    || status !== match.status;
+  if (match.status === 'finished' && resultChanged && body.acknowledgeResult !== true) {
+    throw httpError(409, 'This match already has a recorded result. Confirm the change before overwriting it.');
+  }
+
+  const downstream = stage !== 'group'
+    ? db.prepare(`
+        SELECT id FROM matches
+        WHERE tournament_id = ? AND stage != 'group' AND bracket_round > ?
+          AND (score_a IS NOT NULL OR score_b IS NOT NULL)
+      `).all(tournament.id, match.bracket_round || 1).map((row) => row.id)
+    : [];
+
   db.prepare(`
     UPDATE matches SET group_name = ?, round = ?, team_a_id = ?, team_b_id = ?, score_a = ?, score_b = ?,
       penalty_a = ?, penalty_b = ?, status = ?, kickoff = ?, venue_id = ?, notes = ?, updated_at = ?
@@ -791,6 +922,28 @@ function updateMatch(tournament, match, body) {
   if (stage !== 'group') syncKnockout(tournament.id);
   touchTournament(tournament.id);
   if (stage === 'final') syncTournamentCompletion(tournament.id);
+
+  if (downstream.length) {
+    const stale = db.prepare(`
+      SELECT COUNT(*) AS count FROM matches
+      WHERE id IN (${downstream.map(() => '?').join(',')}) AND (score_a IS NOT NULL OR score_b IS NOT NULL)
+    `).get(...downstream).count;
+    if (stale === 0) {
+      logActivity(tournament.id, 'Downstream results cleared', 'Changing an earlier knockout result removed dependent scores.');
+    }
+  }
+
+  if (status === 'finished' && match.status !== 'finished') {
+    logActivity(tournament.id, 'Result saved', `${stageLabel(stage)} · ${scoreA}-${scoreB}`);
+  } else if (match.status === 'finished' && status !== 'finished') {
+    logActivity(tournament.id, 'Result reopened', `${stageLabel(stage)} result was reopened.`);
+  } else if (match.status === 'finished' && resultChanged) {
+    logActivity(tournament.id, 'Result corrected', `${stageLabel(stage)} · ${scoreA}-${scoreB}`);
+  } else if (kickoff !== match.kickoff) {
+    logActivity(tournament.id, 'Match rescheduled', `${stageLabel(stage)} kickoff updated.`);
+  } else {
+    logActivity(tournament.id, 'Match updated', stageLabel(stage));
+  }
   return db.prepare('SELECT * FROM matches WHERE id = ?').get(match.id);
 }
 
@@ -799,6 +952,8 @@ function autoSchedule(tournament, { startAt, intervalMinutes, venueIds }) {
   if (!start) throw httpError(400, 'Choose a starting date and time.');
   const interval = Number(intervalMinutes);
   if (!Number.isInteger(interval) || interval < 5 || interval > 720) throw httpError(400, 'Interval must be between 5 and 720 minutes.');
+  const durationMs = matchMinutes(tournament) * 60000;
+  const restMs = restMinutes(tournament) * 60000;
 
   let venues = Array.isArray(venueIds) ? venueIds.filter(Boolean) : [];
   if (!venues.length) {
@@ -810,62 +965,80 @@ function autoSchedule(tournament, { startAt, intervalMinutes, venueIds }) {
     if (id !== null && !validVenues.has(id)) throw httpError(400, 'One of those venues is not part of this tournament.');
   }
 
-  const pending = db.prepare(`
-    SELECT * FROM matches WHERE tournament_id = ? AND kickoff IS NULL AND status != 'bye'
+  const unscheduled = db.prepare(`
+    SELECT * FROM matches WHERE tournament_id = ? AND kickoff IS NULL AND status NOT IN ('bye', 'finished')
     ORDER BY CASE WHEN stage = 'group' THEN 0 ELSE 1 END, group_name, COALESCE(round, 0),
       COALESCE(bracket_round, 0), COALESCE(bracket_slot, 0), created_at
   `).all(tournament.id);
-  if (!pending.length) throw httpError(400, 'Every match already has a kickoff time.');
+  // A knockout match cannot receive a time until both feeder results decide its teams.
+  const pending = unscheduled.filter((match) => match.stage === 'group' || (match.team_a_id && match.team_b_id));
+  const deferred = unscheduled.length - pending.length;
+  if (!pending.length) {
+    throw httpError(400, deferred
+      ? 'No matches are ready yet. Finish the earlier knockout rounds first.'
+      : 'Every match already has a kickoff time.');
+  }
 
   const base = new Date(start).getTime();
   const update = db.prepare('UPDATE matches SET kickoff = ?, venue_id = COALESCE(venue_id, ?), updated_at = ? WHERE id = ?');
   const now = nowISO();
 
-  const bookedVenues = new Map();
-  const bookedTeams = new Map();
+  const venueIntervals = new Map();
+  const teamIntervals = new Map();
+  const addInterval = (map, key, window) => {
+    if (!key) return;
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(window);
+  };
+
   const existing = db.prepare(`
     SELECT kickoff, venue_id, team_a_id, team_b_id FROM matches
-    WHERE tournament_id = ? AND kickoff IS NOT NULL
+    WHERE tournament_id = ? AND kickoff IS NOT NULL AND status != 'bye'
   `).all(tournament.id);
-  const addBooking = (map, time, value) => {
-    if (!value) return;
-    if (!map.has(time)) map.set(time, new Set());
-    map.get(time).add(value);
-  };
   for (const match of existing) {
-    const time = new Date(match.kickoff).getTime();
-    addBooking(bookedVenues, time, match.venue_id);
-    addBooking(bookedTeams, time, match.team_a_id);
-    addBooking(bookedTeams, time, match.team_b_id);
+    const window = matchWindow(match, tournament);
+    if (!window) continue;
+    addInterval(venueIntervals, match.venue_id, window);
+    addInterval(teamIntervals, match.team_a_id, window);
+    addInterval(teamIntervals, match.team_b_id, window);
   }
+
+  const venueFits = (venueId, startMs) => {
+    if (!venueId) return true;
+    const endMs = startMs + durationMs;
+    return !(venueIntervals.get(venueId) || []).some((window) => startMs < window.end && window.start < endMs);
+  };
+  const teamFits = (teamId, startMs) => {
+    if (!teamId) return true;
+    const endMs = startMs + durationMs;
+    return !(teamIntervals.get(teamId) || []).some((window) => startMs < window.end + restMs && window.start < endMs + restMs);
+  };
 
   const usedSlots = new Set();
   let scheduled = 0;
   let slotIndex = 0;
-  const maxSlots = pending.length + existing.length + 64;
+  const maxSlots = Math.min(5000, pending.length * 12 + existing.length + 64);
+
   transaction(() => {
     while (pending.length && slotIndex < maxSlots) {
       const time = base + slotIndex * interval * 60000;
-      const unavailableVenues = bookedVenues.get(time) || new Set();
-      const busyTeams = bookedTeams.get(time) || new Set();
 
       for (const venue of venues) {
         const index = pending.findIndex((match) => {
           const matchVenue = match.venue_id || venue;
-          if (matchVenue && unavailableVenues.has(matchVenue)) return false;
-          if (match.team_a_id && busyTeams.has(match.team_a_id)) return false;
-          if (match.team_b_id && busyTeams.has(match.team_b_id)) return false;
-          return true;
+          if (!venueFits(matchVenue, time)) return false;
+          return teamFits(match.team_a_id, time) && teamFits(match.team_b_id, time);
         });
         if (index === -1) continue;
 
         const match = pending.splice(index, 1)[0];
-        const kickoff = new Date(time).toISOString();
         const matchVenue = match.venue_id || venue;
+        const kickoff = new Date(time).toISOString();
         update.run(kickoff, matchVenue, now, match.id);
-        addBooking(bookedVenues, time, matchVenue);
-        addBooking(bookedTeams, time, match.team_a_id);
-        addBooking(bookedTeams, time, match.team_b_id);
+        const window = { start: time, end: time + durationMs };
+        addInterval(venueIntervals, matchVenue, window);
+        addInterval(teamIntervals, match.team_a_id, window);
+        addInterval(teamIntervals, match.team_b_id, window);
         usedSlots.add(time);
         scheduled += 1;
       }
@@ -873,10 +1046,21 @@ function autoSchedule(tournament, { startAt, intervalMinutes, venueIds }) {
       slotIndex += 1;
     }
 
-    if (pending.length) throw httpError(409, 'Could not find a conflict-free slot for every match. Try a later start time or more venues.');
+    if (pending.length) {
+      throw httpError(409, `Could not find a conflict-free slot for every match with ${matchMinutes(tournament)}-minute matches and ${restMinutes(tournament)} minutes of rest. Try a later start time or more venues.`);
+    }
   });
 
-  return { scheduled, slots: usedSlots.size };
+  logActivity(tournament.id, 'Matches auto-scheduled', `${scheduled} matches placed${deferred ? `, ${deferred} waiting on earlier results` : ''}.`);
+  return { scheduled, deferred, slots: usedSlots.size };
+}
+
+function rotateHostCode(tournament) {
+  const hostCode = uniqueTournamentCode('HOST');
+  db.prepare('UPDATE tournaments SET host_code = ?, updated_at = ? WHERE id = ?')
+    .run(hostCode, nowISO(), tournament.id);
+  logActivity(tournament.id, 'Host code rotated', 'The previous host code stopped working.');
+  return { hostCode, tournament: getTournamentById(tournament.id) };
 }
 
 module.exports = {
@@ -884,7 +1068,10 @@ module.exports = {
   nowISO,
   randomToken,
   uniqueTeamCode,
+  uniqueTournamentCode,
   touchTournament,
+  logActivity,
+  getActivity,
   httpError,
   getTournamentByHostCode,
   getTournamentByPublicCode,
@@ -910,10 +1097,14 @@ module.exports = {
   createMatch,
   updateMatch,
   autoSchedule,
+  rotateHostCode,
   parseDate,
   nullableScore,
   normalizeMatchStatus,
   stageLabel,
+  matchMinutes,
+  restMinutes,
+  assertScheduleConflict,
   GROUP_LETTERS,
   isPowerOfTwo
 };
