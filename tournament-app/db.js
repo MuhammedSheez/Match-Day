@@ -22,7 +22,7 @@ const LEGACY_PREFIX = 'matchday/db-';
 const LOCK_PATH = 'matchday/secure/lock';
 const KEEP_SNAPSHOTS = 2;
 const ENC_MAGIC = Buffer.from('MDDB1', 'utf8');
-const LOCK_STALE_MS = 45000;
+const LOCK_STALE_MS = 30000;
 const LOCK_WAIT_MS = 6000;
 
 let realDb = null;
@@ -317,57 +317,75 @@ async function refresh() {
   return true;
 }
 
+function blobErrorKind(err) {
+  const sdk = blobSdk();
+  return {
+    missing: Boolean(sdk.BlobNotFoundError && err instanceof sdk.BlobNotFoundError),
+    precondition: Boolean(sdk.BlobPreconditionFailedError && err instanceof sdk.BlobPreconditionFailedError)
+  };
+}
+
 async function acquireLock() {
   if (!REMOTE) return async () => {};
-  const { put, list, del } = blobSdk();
+  const { put, head, del } = blobSdk();
   const token = crypto.randomBytes(8).toString('hex');
+  const body = JSON.stringify({ token, at: new Date().toISOString() });
   const started = Date.now();
+  let lastError = null;
 
   while (Date.now() - started < LOCK_WAIT_MS) {
+    let created = null;
     try {
-      const lock = await put(LOCK_PATH, JSON.stringify({ token, at: new Date().toISOString() }), {
+      created = await put(LOCK_PATH, body, {
         access: 'public',
         addRandomSuffix: false,
         allowOverwrite: false,
         contentType: 'application/json',
         cacheControlMaxAge: 0
       });
-      let released = false;
-      return async () => {
-        if (released) return;
-        released = true;
-        try {
-          // Only delete the lock if it is still ours. If the lock went stale and
-          // another instance took it over, deleting blindly would free their
-          // lock and allow two writers into the same read-modify-write cycle.
-          const current = await list({ prefix: LOCK_PATH, limit: 10 });
-          const entry = (current.blobs || []).find((item) => item.pathname === LOCK_PATH);
-          if (!entry) return;
-          const res = await fetch(entry.url, { cache: 'no-store' });
-          if (res.ok) {
-            const body = await res.json().catch(() => null);
-            if (body && body.token && body.token !== token) return;
-          }
-          await del(entry.url || lock.url || LOCK_PATH);
-        } catch (err) {
-          console.error('[storage] Could not release the write lock.', err);
-        }
-      };
     } catch (err) {
+      lastError = err;
+      // Another writer holds the lock, or a previous write died mid-flight.
+      // Read the authoritative metadata with head(); a stale list() can miss
+      // the lock and leave writes blocked forever. The conditional delete makes
+      // takeover safe: it only removes the exact blob we just inspected.
       try {
-        const { blobs } = await list({ prefix: LOCK_PATH, limit: 10 });
-        const lock = (blobs || []).find((entry) => entry.pathname === LOCK_PATH);
-        if (lock && Date.now() - new Date(lock.uploadedAt).getTime() > LOCK_STALE_MS) {
-          await del(lock.url).catch(() => {});
+        const lock = await head(LOCK_PATH);
+        const age = Date.now() - new Date(lock.uploadedAt).getTime();
+        if (age > LOCK_STALE_MS) {
+          console.warn(`[storage] Taking over a stale write lock (${Math.round(age / 1000)}s old).`);
+          await del(LOCK_PATH, { ifMatch: lock.etag });
           continue;
         }
-      } catch { /* retry below */ }
+      } catch (headErr) {
+        const { missing } = blobErrorKind(headErr);
+        if (missing) continue;
+        console.error('[storage] Could not inspect the write lock.', headErr);
+      }
       await delay(120 + Math.floor(Math.random() * 180));
+      continue;
     }
+
+    let released = false;
+    return async () => {
+      if (released) return;
+      released = true;
+      try {
+        // Only delete the exact lock blob this request created. If it went
+        // stale and another instance took it over, the ETag no longer matches
+        // and their lock is deliberately left untouched.
+        await del(LOCK_PATH, { ifMatch: created.etag });
+      } catch (err) {
+        const { missing, precondition } = blobErrorKind(err);
+        if (missing || precondition) return;
+        console.error('[storage] Could not release the write lock.', err);
+      }
+    };
   }
 
   const err = new Error('Another change is being saved right now. Please try again in a moment.');
   err.status = 503;
+  if (lastError) err.cause = lastError;
   throw err;
 }
 

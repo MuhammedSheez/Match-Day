@@ -611,12 +611,19 @@ function persistBeforeResponse(res, release) {
   const originalEnd = res.end.bind(res);
   let captured = null;
   let ending = false;
-  let released = false;
+  let releasePromise = null;
 
   const releaseOnce = () => {
-    if (!release || released) return;
-    released = true;
-    Promise.resolve(release()).catch((err) => console.error('[storage] Could not release the write lock.', err));
+    if (!release) return Promise.resolve();
+    if (!releasePromise) {
+      // Free the lock before the response is flushed. On serverless platforms
+      // the instance can be frozen as soon as the response ends, which would
+      // otherwise abandon an in-flight lock release and block later writes.
+      releasePromise = Promise.resolve()
+        .then(() => release())
+        .catch((err) => console.error('[storage] Could not release the write lock.', err));
+    }
+    return releasePromise;
   };
 
   res.writeHead = function captureHead(status, headers) {
@@ -631,29 +638,34 @@ function persistBeforeResponse(res, release) {
     const head = captured || { status: Number(res.statusCode) || 200, headers: {} };
 
     if (head.status >= 400) {
-      originalWriteHead(head.status, head.headers);
-      releaseOnce();
-      return originalEnd(chunk, encoding, callback);
-    }
-
-    persist()
-      .then(() => {
+      // A rejected request writes no snapshot, so release and answer at once.
+      releaseOnce().then(() => {
         originalWriteHead(head.status, head.headers);
         originalEnd(chunk, encoding, callback);
-      })
-      .catch((err) => {
+      });
+      return res;
+    }
+
+    persist().then(
+      () => releaseOnce().then(() => {
+        originalWriteHead(head.status, head.headers);
+        originalEnd(chunk, encoding, callback);
+      }),
+      (err) => {
         console.error('[storage] Could not save changes.', err);
-        // Never tell the client a write succeeded when the snapshot did not.
-        const body = JSON.stringify({ error: 'Your change could not be saved. Please try again.' });
-        originalWriteHead(503, {
-          ...SECURITY_HEADERS,
-          'Content-Type': 'application/json; charset=utf-8',
-          'Content-Length': Buffer.byteLength(body),
-          'Cache-Control': 'no-store'
+        releaseOnce().then(() => {
+          // Never tell the client a write succeeded when the snapshot did not.
+          const body = JSON.stringify({ error: 'Your change could not be saved. Please try again.' });
+          originalWriteHead(503, {
+            ...SECURITY_HEADERS,
+            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Length': Buffer.byteLength(body),
+            'Cache-Control': 'no-store'
+          });
+          originalEnd(body);
         });
-        originalEnd(body);
-      })
-      .finally(releaseOnce);
+      }
+    );
     return res;
   };
 }

@@ -15,7 +15,7 @@ Matchday now does this on Vercel:
 Two extra safeguards keep that safe:
 
 - **Snapshots are encrypted before upload.** Every snapshot is sealed with AES-256-GCM, using a key derived from `SNAPSHOT_SECRET` (falling back to `BLOB_READ_WRITE_TOKEN`, then `VERCEL_OIDC_TOKEN`). A guessed or leaked blob URL only ever exposes ciphertext. Legacy plaintext snapshots are read once, replaced with an encrypted copy, and then deleted.
-- **Writes are serialised across instances.** A Blob-backed lock plus a refresh-before-write means a writer re-reads the newest snapshot under the lock before changing it. A crashed writer's lock expires after 45 seconds and is only cleared by a writer that does not own it.
+- **Writes are serialised across instances.** A Blob-backed lock plus a refresh-before-write means a writer re-reads the newest snapshot under the lock before changing it. The lock is released with an ETag-conditional delete before the response is sent, so a freeze after the response cannot leave it behind; a crashed writer's lock expires after 30 seconds and is taken over with a conditional delete that cannot remove a newer owner's lock.
 
 If an existing snapshot cannot be read, the app retries and then refuses to start rather than re-seeding the demo over real tournaments. A brand-new store (no snapshots) is seeded once.
 
