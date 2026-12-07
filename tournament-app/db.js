@@ -237,13 +237,33 @@ async function listNewest(prefix) {
 }
 
 async function fetchSnapshot(entry, options = {}) {
-  // Public Blob URLs are CDN-cached. A normal read uses the ETag as a cache
-  // key (fresh after each overwrite). A forced read (used under the write lock)
-  // must bypass the CDN entirely, otherwise a stale cached copy can roll the
-  // database back and silently discard committed tournaments/teams.
-  const url = new URL(entry.url);
+  const pathname = entry.pathname || CURRENT_SNAPSHOT_PATH;
+  const { get } = blobSdk();
+
+  // Prefer the authenticated Blob API. Public CDN URLs can serve a stale cached
+  // copy even after overwrite, which would roll the database back.
+  if (typeof get === 'function') {
+    for (const access of ['private', 'public']) {
+      try {
+        const result = await get(pathname, { access, useCache: false });
+        if (result && result.statusCode === 200 && result.stream) {
+          const raw = Buffer.from(await new Response(result.stream).arrayBuffer());
+          if (!raw.length) throw new Error('Snapshot download was empty.');
+          return decryptSnapshot(raw);
+        }
+      } catch (err) {
+        // Try the next access mode / fallback.
+        if (options.strict) throw err;
+      }
+    }
+  }
+
+  // Fallback for older SDKs/mocks: fetch the blob URL with an aggressive cache buster.
+  const source = entry.downloadUrl || entry.url;
+  const url = new URL(source);
   url.searchParams.set('v', options.bust ? `force-${Date.now()}-${Math.random().toString(16).slice(2)}` : (entry.etag || String(Date.now())));
-  const res = await fetch(url, { cache: 'no-store' });
+  url.searchParams.set('cache', '0');
+  const res = await fetch(url, { cache: 'no-store', headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } });
   if (!res.ok) throw new Error(`Snapshot download failed with HTTP ${res.status}.`);
   const raw = Buffer.from(await res.arrayBuffer());
   if (!raw.length) throw new Error('Snapshot download was empty.');
