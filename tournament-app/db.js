@@ -391,9 +391,20 @@ async function refresh(options = {}) {
   }
   if (!entry) return false;
   const version = snapshotVersionOf(entry);
-  if (!options.force && version === latestSnapshotVersion) return false;
+  // On Vercel, metadata/edge caches can be stale. Always re-download the fixed
+  // snapshot (cache-busted) so a warm instance never serves or writes against a
+  // rolled-back copy. We still avoid reopening SQLite when bytes are unchanged.
+  const force = options.force === true || REMOTE;
+  if (!force && version === latestSnapshotVersion) return false;
 
-  const { data } = await fetchSnapshot(entry, { bust: Boolean(options.force) });
+  const { data } = await fetchSnapshot(entry, { bust: force });
+  const current = fs.existsSync(dbPath) ? fs.readFileSync(dbPath) : null;
+  if (current && current.equals(data)) {
+    latestSnapshotVersion = version;
+    usingFallbackSnapshot = fallback;
+    return false;
+  }
+
   closeDatabase();
   try {
     writeDatabaseFile(data);
