@@ -236,11 +236,13 @@ async function listNewest(prefix) {
   return sortNewestFirst(blobs || [])[0] || null;
 }
 
-async function fetchSnapshot(entry) {
-  // Cache-bust with the blob's ETag. Public Blob URLs are CDN-cached, and a
-  // stale read here would restore an older database over newer data.
+async function fetchSnapshot(entry, options = {}) {
+  // Public Blob URLs are CDN-cached. A normal read uses the ETag as a cache
+  // key (fresh after each overwrite). A forced read (used under the write lock)
+  // must bypass the CDN entirely, otherwise a stale cached copy can roll the
+  // database back and silently discard committed tournaments/teams.
   const url = new URL(entry.url);
-  url.searchParams.set('v', entry.etag || String(Date.now()));
+  url.searchParams.set('v', options.bust ? `force-${Date.now()}-${Math.random().toString(16).slice(2)}` : (entry.etag || String(Date.now())));
   const res = await fetch(url, { cache: 'no-store' });
   if (!res.ok) throw new Error(`Snapshot download failed with HTTP ${res.status}.`);
   const raw = Buffer.from(await res.arrayBuffer());
@@ -249,13 +251,31 @@ async function fetchSnapshot(entry) {
 }
 
 async function headCurrentSnapshot() {
-  const { head } = blobSdk();
+  const { head, list } = blobSdk();
   try {
     return await head(CURRENT_SNAPSHOT_PATH);
   } catch (err) {
-    if (blobErrorKind(err).missing) return null;
-    throw err;
+    if (!blobErrorKind(err).missing) {
+      // Fall through to a list lookup below; head can fail transiently.
+      console.error('[storage] head() missed the current snapshot, trying list().', err);
+    }
   }
+  try {
+    const { blobs } = await list({ prefix: CURRENT_SNAPSHOT_PATH, limit: 5 });
+    const match = (blobs || []).find((entry) => entry.pathname === CURRENT_SNAPSHOT_PATH) || (blobs || [])[0] || null;
+    if (match) return match;
+  } catch (err) {
+    console.error('[storage] Could not list the current snapshot.', err);
+  }
+  // Last resort: broader listing in case the exact-prefix list is inconsistent.
+  try {
+    const { blobs } = await list({ prefix: 'matchday/secure/', limit: 1000 });
+    const match = (blobs || []).find((entry) => entry.pathname === CURRENT_SNAPSHOT_PATH) || null;
+    if (match) return match;
+  } catch (err) {
+    console.error('[storage] Could not list the secure snapshot folder.', err);
+  }
+  return null;
 }
 
 function snapshotVersionOf(entry) {
@@ -277,15 +297,21 @@ async function downloadLatestSnapshot() {
   let legacy = false;
   let fallback = false;
   if (!entry) {
-    entry = await listNewest(SNAPSHOT_PREFIX);
-    fallback = Boolean(entry);
-    if (!entry) {
-      entry = await listNewest(LEGACY_PREFIX);
-      legacy = Boolean(entry);
-      fallback = Boolean(entry);
-    }
+    // One more exact-prefix probe before considering legacy fallbacks.
+    entry = await listNewest(CURRENT_SNAPSHOT_PATH);
   }
-  if (!entry) return false;
+  if (!entry) {
+    const newestLegacy = await listNewest(SNAPSHOT_PREFIX);
+    const newestPlain = newestLegacy ? null : await listNewest(LEGACY_PREFIX);
+    const candidate = newestLegacy || newestPlain;
+    // If the fixed snapshot was ever written, an older rolling/legacy blob is
+    // stale and restoring it would silently discard real tournaments.
+    // Fail closed so the caller retries instead of rolling back.
+    if (candidate) {
+      throw new Error('The current database snapshot could not be located, but older snapshots exist. Refusing to restore stale data.');
+    }
+    return false;
+  }
 
   const { data, encrypted } = await fetchSnapshot(entry);
   writeDatabaseFile(data);
@@ -348,8 +374,18 @@ async function refresh(options = {}) {
   let entry = await headCurrentSnapshot();
   let fallback = false;
   if (!entry) {
+    // Some list/head paths can be briefly inconsistent. Before falling back to
+    // a legacy snapshot, try listing the exact fixed pathname.
+    entry = await listNewest(CURRENT_SNAPSHOT_PATH);
+  }
+  if (!entry) {
     // Before the first write after upgrading, the fixed snapshot does not exist
     // yet; read the newest legacy snapshot and migrate it on the next write.
+    // Never fall back once the fixed snapshot has been established: an older
+    // db-* blob would silently roll the database back and lose newer writes.
+    if (latestSnapshotVersion && !usingFallbackSnapshot) {
+      throw new Error('The current database snapshot could not be found for a safe refresh.');
+    }
     entry = await listNewest(SNAPSHOT_PREFIX);
     fallback = Boolean(entry);
   }
@@ -357,7 +393,7 @@ async function refresh(options = {}) {
   const version = snapshotVersionOf(entry);
   if (!options.force && version === latestSnapshotVersion) return false;
 
-  const { data } = await fetchSnapshot(entry);
+  const { data } = await fetchSnapshot(entry, { bust: Boolean(options.force) });
   closeDatabase();
   try {
     writeDatabaseFile(data);
