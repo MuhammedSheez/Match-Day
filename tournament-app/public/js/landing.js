@@ -44,6 +44,7 @@ function renderLanding(options = {}) {
           <span class="eyebrow"><span class="dot"></span> Tournament operations, sorted</span>
           <h1>Run the tournament.<br>Not the <em>group chat</em>.</h1>
           <p class="lede">Create your cup, approve squads, draw groups, schedule every pitch and give each captain a code to follow their team. One link — no accounts, no spreadsheet chaos.</p>
+          <p class="hero-slogan">Matchday &mdash; Where Every Game Matters.</p>
           <div class="hero-actions">
             <a class="btn btn-primary" href="#create">${icon('plus')} Create a tournament</a>
             <a class="btn btn-ghost" href="#join">${icon('key')} I have a team code</a>
