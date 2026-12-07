@@ -8,14 +8,14 @@ Vercel Functions run on an ephemeral filesystem. Only `/tmp` is writable, and it
 
 Matchday now does this on Vercel:
 
-1. On a cold start it loads the SQLite snapshot from **Vercel Blob** into `/tmp/matchday-data/matchday.db`.
+1. On a cold start it reads a tiny pointer (`matchday/secure/current.json`) from **Vercel Blob** (cache-busted), then loads the encrypted SQLite snapshot it names into `/tmp/matchday-data/matchday.db`.
 2. It runs the normal synchronous SQLite code against that local file.
-3. After a successful write it replaces one fixed encrypted snapshot (`matchday/secure/current.db.enc`) and keeps up to two older rolling copies as a fallback.
+3. After a successful write it uploads a new immutable encrypted snapshot (`matchday/secure/db-*.db.enc`), updates the pointer to that snapshot, and keeps a few recent immutable copies as a fallback.
 
 Two extra safeguards keep that safe:
 
 - **Snapshots are encrypted before upload.** Every snapshot is sealed with AES-256-GCM, using a key derived from `SNAPSHOT_SECRET` (falling back to `BLOB_READ_WRITE_TOKEN`, then `VERCEL_OIDC_TOKEN`). A guessed or leaked blob URL only ever exposes ciphertext. Legacy plaintext snapshots are read once, replaced with an encrypted copy, and then deleted.
-- **Writes are serialised across instances.** A Blob-backed lock plus a refresh-before-write means a writer re-reads the newest snapshot under the lock before changing it. The fixed snapshot path is located with a strongly consistent metadata read, not an eventually consistent listing, so a writer cannot miss the newest write and overwrite it with stale data. The lock is released with an ETag-conditional delete before the response is sent, so a freeze after the response cannot leave it behind; a crashed writer's lock expires after 30 seconds and is taken over with a conditional delete that cannot remove a newer owner's lock.
+- **Writes are serialised across instances.** A Blob-backed lock plus a refresh-before-write means a writer re-reads the newest snapshot under the lock before changing it. The pointer is read with a cache-busted request and points at an immutable snapshot object, so stale CDN/list results cannot roll the database back to an older copy. The lock is released with an ETag-conditional delete before the response is sent, so a freeze after the response cannot leave it behind; a crashed writer's lock expires after 30 seconds and is taken over with a conditional delete that cannot remove a newer owner's lock.
 
 If an existing snapshot cannot be read, the app retries and then refuses to start rather than re-seeding the demo over real tournaments. A brand-new store (no snapshots) is seeded once.
 

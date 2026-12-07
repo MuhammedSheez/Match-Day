@@ -15,15 +15,17 @@ const DATA_DIR = process.env.DATA_DIR
 const dbPath = path.join(DATA_DIR, 'matchday.db');
 
 // Snapshots are encrypted before they leave the process, so even a guessed or
-// leaked blob URL only ever exposes ciphertext. Writes replace one fixed blob
-// atomically, which avoids depending on eventually-consistent listings to find
-// the newest copy. The legacy prefix is kept only so an older deployed
-// snapshot can be read once and then deleted.
+// leaked blob URL only ever exposes ciphertext. Each write uploads an immutable
+// encrypted snapshot (unique path) and then updates a tiny pointer file.
+// Readers fetch the pointer with a random cache-buster so they never follow a
+// stale CDN copy, then fetch the immutable snapshot by its exact path.
+// Legacy fixed/rolling snapshots are read only as migration fallbacks.
+const POINTER_PATH = 'matchday/secure/current.json';
 const CURRENT_SNAPSHOT_PATH = 'matchday/secure/current.db.enc';
 const SNAPSHOT_PREFIX = 'matchday/secure/db-';
 const LEGACY_PREFIX = 'matchday/db-';
 const LOCK_PATH = 'matchday/secure/lock';
-const KEEP_SNAPSHOTS = 2;
+const KEEP_SNAPSHOTS = 3;
 const ENC_MAGIC = Buffer.from('MDDB1', 'utf8');
 const LOCK_STALE_MS = 30000;
 const LOCK_WAIT_MS = 6000;
@@ -236,33 +238,33 @@ async function listNewest(prefix) {
   return sortNewestFirst(blobs || [])[0] || null;
 }
 
+async function resolveSnapshotUrl(entry) {
+  if (entry && (entry.downloadUrl || entry.url)) return entry.downloadUrl || entry.url;
+  const pathname = entry && entry.pathname;
+  if (!pathname) throw new Error('Snapshot location is missing.');
+  const { list, head } = blobSdk();
+  try {
+    const meta = await head(pathname);
+    if (meta && (meta.downloadUrl || meta.url)) return meta.downloadUrl || meta.url;
+  } catch { /* fall through */ }
+  const { blobs } = await list({ prefix: pathname, limit: 5 });
+  const match = (blobs || []).find((item) => item.pathname === pathname) || (blobs || [])[0];
+  if (match && (match.downloadUrl || match.url)) return match.downloadUrl || match.url;
+  throw new Error(`Snapshot URL could not be resolved for ${pathname}.`);
+}
+
 async function fetchSnapshot(entry, options = {}) {
+  // Immutable snapshots (db-*.db.enc) are safe to fetch by URL. The pointer is
+  // always read with a cache-buster, so the pathname we receive is authoritative.
+  // For legacy fixed-path snapshots we still cache-bust.
   const pathname = entry.pathname || CURRENT_SNAPSHOT_PATH;
-  const { get } = blobSdk();
-
-  // Prefer the authenticated Blob API. Public CDN URLs can serve a stale cached
-  // copy even after overwrite, which would roll the database back.
-  if (typeof get === 'function') {
-    for (const access of ['private', 'public']) {
-      try {
-        const result = await get(pathname, { access, useCache: false });
-        if (result && result.statusCode === 200 && result.stream) {
-          const raw = Buffer.from(await new Response(result.stream).arrayBuffer());
-          if (!raw.length) throw new Error('Snapshot download was empty.');
-          return decryptSnapshot(raw);
-        }
-      } catch (err) {
-        // Try the next access mode / fallback.
-        if (options.strict) throw err;
-      }
-    }
-  }
-
-  // Fallback for older SDKs/mocks: fetch the blob URL with an aggressive cache buster.
-  const source = entry.downloadUrl || entry.url;
+  const fixed = pathname === CURRENT_SNAPSHOT_PATH;
+  const source = await resolveSnapshotUrl(entry);
   const url = new URL(source);
-  url.searchParams.set('v', options.bust ? `force-${Date.now()}-${Math.random().toString(16).slice(2)}` : (entry.etag || String(Date.now())));
-  url.searchParams.set('cache', '0');
+  if (options.bust || fixed) {
+    url.searchParams.set('v', `force-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+    url.searchParams.set('cache', '0');
+  }
   const res = await fetch(url, { cache: 'no-store', headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } });
   if (!res.ok) throw new Error(`Snapshot download failed with HTTP ${res.status}.`);
   const raw = Buffer.from(await res.arrayBuffer());
@@ -270,36 +272,60 @@ async function fetchSnapshot(entry, options = {}) {
   return decryptSnapshot(raw);
 }
 
+async function readPointer() {
+  const { head } = blobSdk();
+  // Read the tiny pointer with a unique cache buster so CDN staleness cannot
+  // hide a newer snapshot. Never use get() for public blobs: the SDK only
+  // disables CDN cache for private access, so a public get() can return stale
+  // JSON and roll the whole app back to an old snapshot.
+  let entry = null;
+  try { entry = await head(POINTER_PATH); } catch { entry = null; }
+  if (!entry) {
+    try { entry = await listNewest(POINTER_PATH); } catch { entry = null; }
+  }
+  if (!entry || !(entry.downloadUrl || entry.url)) return null;
+  try {
+    const url = new URL(entry.downloadUrl || entry.url);
+    url.searchParams.set('v', `force-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+    url.searchParams.set('cache', '0');
+    const res = await fetch(url, { cache: 'no-store', headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } });
+    if (!res.ok) return null;
+    const parsed = await res.json().catch(() => null);
+    if (parsed && typeof parsed.pathname === 'string') return parsed;
+  } catch { /* no pointer */ }
+  return null;
+}
+
 async function headCurrentSnapshot() {
+  const pointer = await readPointer();
+  if (pointer && pointer.pathname) {
+    // Return a synthetic entry; the immutable pathname is the source of truth.
+    return { pathname: pointer.pathname, url: pointer.url || null, downloadUrl: pointer.downloadUrl || null, etag: pointer.version || pointer.pathname, uploadedAt: pointer.at || new Date().toISOString(), viaPointer: true };
+  }
+  // Legacy fallback for pre-pointer deployments.
   const { head, list } = blobSdk();
   try {
-    return await head(CURRENT_SNAPSHOT_PATH);
+    const entry = await head(CURRENT_SNAPSHOT_PATH);
+    if (entry) return { ...entry, legacyFixed: true };
   } catch (err) {
-    if (!blobErrorKind(err).missing) {
-      // Fall through to a list lookup below; head can fail transiently.
-      console.error('[storage] head() missed the current snapshot, trying list().', err);
-    }
+    if (!blobErrorKind(err).missing) console.error('[storage] head() missed the current snapshot, trying list().', err);
   }
   try {
     const { blobs } = await list({ prefix: CURRENT_SNAPSHOT_PATH, limit: 5 });
     const match = (blobs || []).find((entry) => entry.pathname === CURRENT_SNAPSHOT_PATH) || (blobs || [])[0] || null;
-    if (match) return match;
+    if (match) return { ...match, legacyFixed: true };
   } catch (err) {
     console.error('[storage] Could not list the current snapshot.', err);
-  }
-  // Last resort: broader listing in case the exact-prefix list is inconsistent.
-  try {
-    const { blobs } = await list({ prefix: 'matchday/secure/', limit: 1000 });
-    const match = (blobs || []).find((entry) => entry.pathname === CURRENT_SNAPSHOT_PATH) || null;
-    if (match) return match;
-  } catch (err) {
-    console.error('[storage] Could not list the secure snapshot folder.', err);
   }
   return null;
 }
 
 function snapshotVersionOf(entry) {
-  return entry.etag || entry.pathname || CURRENT_SNAPSHOT_PATH;
+  return entry.pathname || entry.etag || CURRENT_SNAPSHOT_PATH;
+}
+
+function isImmutableSnapshotPath(pathname) {
+  return typeof pathname === 'string' && pathname.startsWith(SNAPSHOT_PREFIX) && pathname.endsWith('.db.enc');
 }
 
 function writeDatabaseFile(buffer) {
@@ -522,23 +548,42 @@ async function writeSnapshot() {
   }
   const buffer = fs.readFileSync(dbPath);
   const encrypted = encryptSnapshot(buffer);
-  const blob = await put(CURRENT_SNAPSHOT_PATH, encrypted, {
-    // The payload is encrypted, so a public blob URL only exposes ciphertext.
-    // A fixed pathname is replaced atomically, so readers never have to guess
-    // which of several snapshots is newest from an eventually-consistent list.
+  const version = Date.now() * 1000 + Math.floor(Math.random() * 1000);
+  const pathname = `${SNAPSHOT_PREFIX}${version}-${crypto.randomBytes(4).toString('hex')}.db.enc`;
+  const blob = await put(pathname, encrypted, {
+    // Immutable, encrypted snapshot. The pointer below tells readers which one
+    // is current; readers bypass CDN for the pointer, so this never goes stale.
+    access: 'public',
+    addRandomSuffix: false,
+    allowOverwrite: false,
+    contentType: 'application/octet-stream',
+    cacheControlMaxAge: 31536000
+  });
+  const pointer = JSON.stringify({
+    version,
+    pathname: blob.pathname || pathname,
+    url: blob.url || blob.downloadUrl || null,
+    downloadUrl: blob.downloadUrl || blob.url || null,
+    at: new Date().toISOString()
+  });
+  await put(POINTER_PATH, pointer, {
     access: 'public',
     addRandomSuffix: false,
     allowOverwrite: true,
-    contentType: 'application/octet-stream',
+    contentType: 'application/json',
     cacheControlMaxAge: 0
   });
-  latestSnapshotVersion = snapshotVersionOf(blob);
+  latestSnapshotVersion = blob.pathname || pathname;
   usingFallbackSnapshot = false;
 
   try {
     const { blobs } = await list({ prefix: SNAPSHOT_PREFIX, limit: 1000 });
-    const old = sortNewestFirst(blobs || []).slice(KEEP_SNAPSHOTS);
-    await Promise.all(old.map((entry) => del(entry.url).catch((err) => {
+    // Keep the most recent immutable snapshots, but never delete the one the
+    // pointer just published.
+    const keep = new Set(sortNewestFirst(blobs || []).slice(0, KEEP_SNAPSHOTS).map((e) => e.pathname));
+    keep.add(blob.pathname || pathname);
+    const old = (blobs || []).filter((entry) => !keep.has(entry.pathname));
+    await Promise.all(old.map((entry) => del(entry.url || entry.pathname).catch((err) => {
       console.error('[storage] Could not delete an old snapshot.', err);
     })));
   } catch (err) {
