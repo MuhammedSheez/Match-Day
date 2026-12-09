@@ -6,6 +6,7 @@ const { db, transaction } = require('./db');
 const SEASON_SLUG = 'season-01';
 const SEASON_NAME = 'Matchday Cup — Season 01';
 const APP_REF_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const SEASON_HOST_CODE_HASH = process.env.SEASON_HOST_CODE_HASH || '3bde675c5a67084eb5dc34363adcfc58fa17987584e0f572131502a493da73c6';
 
 function nowISO() { return new Date().toISOString(); }
 function uid(prefix) { return prefix + '_' + crypto.randomBytes(9).toString('hex'); }
@@ -483,6 +484,8 @@ function requireSeasonAdmin(req) {
   var key = process.env.SEASON_ADMIN_KEY;
   var provided = clean(req.headers['x-season-admin-key'], 200);
   if (key && provided && provided === key) return { actor: 'admin-key' };
+  var seasonHostCode = clean(req.headers['x-season-host-code'], 80).toUpperCase();
+  if (seasonHostCode && sha256(seasonHostCode) === SEASON_HOST_CODE_HASH) return { actor: 'season-host' };
   var hostCode = clean(req.headers['x-host-code'], 40).toUpperCase();
   if (hostCode) {
     var t = db.prepare('SELECT id, name FROM tournaments WHERE host_code = ?').get(hostCode);

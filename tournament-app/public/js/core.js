@@ -10,12 +10,14 @@ const toastRoot = document.getElementById('toast-root');
 
 const LS = {
   host: 'matchday.hostCode',
-  team: 'matchday.teamCode'
+  team: 'matchday.teamCode',
+  seasonHost: 'matchday.seasonHostCode'
 };
 
 const state = {
   hostCode: localStorage.getItem(LS.host) || '',
   teamCode: localStorage.getItem(LS.team) || '',
+  seasonHostCode: localStorage.getItem(LS.seasonHost) || '',
   host: null,
   team: null,
   pub: null,

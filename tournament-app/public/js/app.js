@@ -82,6 +82,8 @@ function routeHash() {
 
   match = path.match(/^\/season\/([^/]+)\/?$/);
   if (match) { renderSeason(decodeURIComponent(match[1])); window.scrollTo({ top: 0, behavior: 'auto' }); return; }
+  match = path.match(/^\/season\/([^/]+)\/host\/?$/);
+  if (match) { renderSeasonHost(decodeURIComponent(match[1])); window.scrollTo({ top: 0, behavior: 'auto' }); return; }
   match = path.match(/^\/season\/([^/]+)\/apply\/?$/);
   if (match) { renderSeasonApply(decodeURIComponent(match[1])); window.scrollTo({ top: 0, behavior: 'auto' }); return; }
   match = path.match(/^\/season\/([^/]+)\/captain\/?$/);

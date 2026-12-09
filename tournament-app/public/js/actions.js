@@ -16,16 +16,19 @@ function applyHostView(payload, options = {}) {
 
 
 async function seasonAdminApi(path, options) {
-  const host = state.hostCode || localStorage.getItem(LS.host) || '';
-  if (!host) throw new Error('Open a host dashboard first (host code is required for Season 01 admin actions).');
-  return api(path, Object.assign({}, options, { headers: Object.assign({ 'x-host-code': host }, (options && options.headers) || {}) }));
+  const seasonHost = state.seasonHostCode || localStorage.getItem(LS.seasonHost) || '';
+  const tournamentHost = state.hostCode || localStorage.getItem(LS.host) || '';
+  const host = seasonHost || tournamentHost;
+  if (!host) throw new Error('Open the Season 01 host board or a tournament host dashboard first.');
+  const authHeaders = seasonHost ? { 'x-season-host-code': seasonHost } : { 'x-host-code': tournamentHost };
+  return api(path, Object.assign({}, options, { headers: Object.assign(authHeaders, (options && options.headers) || {}) }));
 }
 
 async function seasonSetAppStatus(id, status) {
   try {
     await seasonAdminApi(`/season/admin/applications/${encodeURIComponent(id)}/status`, { method: 'POST', body: { status } });
     toast('Application updated: ' + status.replace(/_/g, ' '), 'success');
-    await renderHostSeasonAdmin();
+    await refreshSeasonAdminUI();
   } catch (err) {
     toast(err.message, 'error');
   }
@@ -386,6 +389,12 @@ async function runAction(action, el) {
       el.setAttribute('aria-label', show ? 'Hide access code' : 'Show access code');
       break;
     }
+    case 'season-host-logout':
+      state.seasonHostCode = '';
+      localStorage.removeItem(LS.seasonHost);
+      renderSeasonHostLogin('Signed out.');
+      toast('Season 01 host signed out', 'info');
+      break;
     case 'season-captain-logout': {
       const token = localStorage.getItem('matchday.seasonCaptainToken') || '';
       localStorage.removeItem('matchday.seasonCaptainToken');
@@ -407,7 +416,7 @@ async function runAction(action, el) {
       break;
     }
     case 'season-admin-refresh': {
-      await renderHostSeasonAdmin();
+      await refreshSeasonAdminUI();
       break;
     }
 
@@ -436,7 +445,7 @@ async function runAction(action, el) {
             <p class="form-note" style="margin-top:14px">The code will not be shown again after you close this dialog.</p>`,
           footer: `<button class="btn btn-primary" type="button" data-close-modal>Done</button>`
         });
-        await renderHostSeasonAdmin();
+        await refreshSeasonAdminUI();
       } catch (err) { toast(err.message, 'error'); }
       break;
     }
@@ -446,7 +455,7 @@ async function runAction(action, el) {
       try {
         await seasonAdminApi(`/season/admin/applications/${encodeURIComponent(el.dataset.id)}/revoke-code`, { method: 'POST' });
         toast('Captain code revoked', 'success');
-        await renderHostSeasonAdmin();
+        await refreshSeasonAdminUI();
       } catch (err) { toast(err.message, 'error'); }
       break;
     }
@@ -455,7 +464,7 @@ async function runAction(action, el) {
       try {
         await seasonAdminApi(`/season/admin/applications/${encodeURIComponent(el.dataset.id)}/squad-lock`, { method: 'POST', body: { locked } });
         toast(locked ? 'Squad locked' : 'Squad unlocked', 'success');
-        await renderHostSeasonAdmin();
+        await refreshSeasonAdminUI();
       } catch (err) { toast(err.message, 'error'); }
       break;
     }
@@ -465,7 +474,7 @@ async function runAction(action, el) {
       try {
         await seasonAdminApi(`/season/admin/applications/${encodeURIComponent(el.dataset.id)}/payment`, { method: 'POST', body: { paymentStatus, note: '' } });
         toast('Payment status updated', 'success');
-        await renderHostSeasonAdmin();
+        await refreshSeasonAdminUI();
       } catch (err) { toast(err.message, 'error'); }
       break;
     }
@@ -516,6 +525,19 @@ async function handleForm(form) {
           location.hash = '#/host';
         }
         openCredentialsModal(response.hostCode, response.publicCode, response.tournament.tournament.name);
+        break;
+      }
+
+      case 'season-host-lookup': {
+        const code = get('code').toUpperCase();
+        if (!code) throw new Error('Enter the Season 01 host code.');
+        resetBusy = setFormBusy(form, true);
+        const response = await api('/season/admin', { headers: { 'x-season-host-code': code } });
+        if (!response || !response.season) throw new Error('That Season 01 host code was not found.');
+        state.seasonHostCode = code;
+        localStorage.setItem(LS.seasonHost, code);
+        toast('Season 01 host board opened', 'success');
+        renderSeasonHost();
         break;
       }
 
@@ -881,7 +903,7 @@ async function handleForm(form) {
         };
         await seasonAdminApi('/season/admin/settings', { method: 'PATCH', body });
         toast('Season settings saved', 'success');
-        await renderHostSeasonAdmin();
+        await refreshSeasonAdminUI();
         break;
       }
 
@@ -889,7 +911,7 @@ async function handleForm(form) {
         resetBusy = setFormBusy(form, true);
         await seasonAdminApi('/season/admin/announcement', { method: 'POST', body: { title: get('title'), body: get('body'), audience: get('audience') } });
         toast('Announcement posted', 'success');
-        await renderHostSeasonAdmin();
+        await refreshSeasonAdminUI();
         break;
       }
 

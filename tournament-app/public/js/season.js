@@ -393,6 +393,76 @@ function hostSeasonStatusBadge(status) {
   return seasonStatusBadge(status);
 }
 
+function renderSeasonHostLogin(message = '') {
+  setTitle('Season 01 Host Portal');
+  app.innerHTML = `<div class="auth-wrap">
+    <div class="auth-card season-host-login">
+      ${brandHTML()}
+      <span class="kicker">Season 01 Host Portal</span>
+      <h1 style="margin-top:12px">Manage Matchday Cup — Season 01</h1>
+      <p>This is the private Season 01 control board. Review applications, issue captain codes, manage squads and publish updates.</p>
+      ${message ? `<div class="warning-box" style="margin-bottom:16px">${icon('alert')}<span>${esc(message)}</span></div>` : ''}
+      <form data-form="season-host-lookup">
+        <div class="field">
+          <label for="season-host-code">Season 01 host code</label>
+          <input id="season-host-code" name="code" type="password" required maxlength="40" placeholder="WXJY-5645" autocomplete="off" autocapitalize="characters" autofocus>
+        </div>
+        <button class="btn btn-primary btn-block" type="submit">${icon('arrow')} Open Season 01 board</button>
+      </form>
+      <div class="fineprint"><a class="link" href="#/season/season-01">Back to Season 01</a><br>${authCreditHTML()}</div>
+    </div>
+  </div>`;
+}
+
+async function renderSeasonHost(slug = SEASON_SLUG) {
+  if (slug !== SEASON_SLUG) {
+    renderSeason(slug);
+    return;
+  }
+  setTitle('Season 01 Host Portal');
+  const code = state.seasonHostCode || localStorage.getItem(LS.seasonHost) || '';
+  if (!code) {
+    renderSeasonHostLogin();
+    return;
+  }
+  app.innerHTML = `<div class="season-host-page">
+    <header class="season-host-bar">
+      ${brandHTML()}
+      <div class="row gap-8 wrap">
+        <span class="badge approved">Season 01 Host Portal</span>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="season-host-logout">${icon('logout')} Sign out</button>
+      </div>
+    </header>
+    <main class="season-host-main">
+      <div class="season-host-intro">
+        <div><span class="kicker">Private control board</span><h1>Matchday Cup — Season 01</h1><p>Everything for applications, captains, squads, announcements and tournament readiness.</p></div>
+        <a class="btn btn-ghost btn-sm" href="#/season/season-01">${icon('external')} Public Season 01 page</a>
+      </div>
+      <div id="season-host-admin-wrap">${bootScreen('Loading Season 01 board…')}</div>
+    </main>
+  </div>`;
+  await renderSeasonHostAdmin();
+}
+
+async function renderSeasonHostAdmin() {
+  const code = state.seasonHostCode || localStorage.getItem(LS.seasonHost) || '';
+  const wrap = document.getElementById('season-host-admin-wrap');
+  if (!code || !wrap) return;
+  try {
+    const data = await api('/season/admin', { headers: { 'x-season-host-code': code } });
+    wrap.innerHTML = hostSeasonAdminHTML(data.season);
+  } catch (err) {
+    state.seasonHostCode = '';
+    localStorage.removeItem(LS.seasonHost);
+    renderSeasonHostLogin('That Season 01 host code is not valid. Enter it again.');
+  }
+}
+
+async function refreshSeasonAdminUI() {
+  if (document.getElementById('season-host-admin-wrap')) return renderSeasonHostAdmin();
+  return renderHostSeasonAdmin();
+}
+
 async function renderHostSeasonAdmin() {
   const hostCode = state.hostCode || localStorage.getItem(LS.host) || '';
   if (!hostCode) {
