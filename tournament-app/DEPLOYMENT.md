@@ -8,14 +8,14 @@ Vercel Functions run on an ephemeral filesystem. Only `/tmp` is writable, and it
 
 Matchday now does this on Vercel:
 
-1. On a cold start it reads a tiny pointer (`matchday/secure/current.json`) from **Vercel Blob** (cache-busted), then loads the encrypted SQLite snapshot it names into `/tmp/matchday-data/matchday.db`.
+1. On a cold start it lists `matchday/secure/` and reads the newest encrypted **immutable** snapshot (a unique path such as `matchday/secure/snap-<timestamp>-<random>.db.enc`) from **Vercel Blob**, cache-busted, then loads it into `/tmp/matchday-data/matchday.db`.
 2. It runs the normal synchronous SQLite code against that local file.
-3. After a successful write it uploads a new immutable encrypted snapshot (`matchday/secure/db-*.db.enc`), updates the pointer to that snapshot, and keeps a few recent immutable copies as a fallback.
+3. After a successful write it uploads a brand-new encrypted snapshot at a unique pathname. Overwriting the same path can serve the previous version for up to a minute, so snapshots are never overwritten. The newest three are kept; older `db-*.db.enc` and plaintext snapshots are read only for migration and then pruned. A best-effort copy is also mirrored to the legacy fixed path `matchday/secure/current.db.enc` so an emergency rollback to the previous deployment still sees recent data.
 
 Two extra safeguards keep that safe:
 
 - **Snapshots are encrypted before upload.** Every snapshot is sealed with AES-256-GCM, using a key derived from `SNAPSHOT_SECRET` (falling back to `BLOB_READ_WRITE_TOKEN`, then `VERCEL_OIDC_TOKEN`). A guessed or leaked blob URL only ever exposes ciphertext. Legacy plaintext snapshots are read once, replaced with an encrypted copy, and then deleted.
-- **Writes are serialised across instances.** A Blob-backed lock plus a refresh-before-write means a writer re-reads the newest snapshot under the lock before changing it. The pointer is read with a cache-busted request and points at an immutable snapshot object, so stale CDN/list results cannot roll the database back to an older copy. The lock is released with an ETag-conditional delete before the response is sent, so a freeze after the response cannot leave it behind; a crashed writer's lock expires after 30 seconds and is taken over with a conditional delete that cannot remove a newer owner's lock.
+- **Writes are serialised across instances.** A Blob-backed lock plus a refresh-before-write means a writer re-reads the newest snapshot under the lock before changing it. Reads fetch a unique, immutable snapshot path with a cache-busting query string, so stale CDN copies cannot roll the database back. If a snapshot is known to exist but cannot be read, the app fails closed instead of re-seeding the demo over real tournaments. The lock is released with an ETag-conditional delete before the response is sent, so a freeze after the response cannot leave it behind; a crashed writer's lock expires after 30 seconds and is taken over with a conditional delete that cannot remove a newer owner's lock.
 
 If an existing snapshot cannot be read, the app retries and then refuses to start rather than re-seeding the demo over real tournaments. A brand-new store (no snapshots) is seeded once.
 
@@ -36,7 +36,7 @@ Set `SNAPSHOT_SECRET` in **Settings → Environment Variables** to a long random
 | --- | --- |
 | Public blob backup leaking credentials and captain phone numbers | Snapshots are AES-256-GCM encrypted; the old plaintext `matchday/db-*` blobs are deleted as soon as an encrypted copy exists. |
 | Guessing or brute-forcing a host/team/public code | New codes use six random characters from a 32-symbol alphabet. Failed credential attempts are blocked per IP (12 failures in 10 minutes), and total API traffic is capped per IP. |
-| Two instances overwriting each other's changes | A Blob lock serialises writes and each writer refreshes the fixed newest snapshot before applying its change. |
+| Two instances overwriting each other's changes | A Blob lock serialises writes and each writer refreshes the encrypted snapshot before applying its change. |
 | Losing finished results by redrawing or resetting | The server refuses destructive actions unless the client explicitly acknowledges that results will be lost. |
 | Deleting a team and leaving broken fixtures | A team that appears in a knockout match or a finished/live match cannot be deleted; unplayed group fixtures are removed with it. |
 | Presenting an incomplete tournament as finished | A tournament can only be marked `completed` once the final has a winner; finishing the final does it automatically. |
@@ -109,6 +109,10 @@ vercel --prod
 | Install Command | default (`npm install`) |
 
 The app serves its own static files from `public/`, so there is no separate output directory.
+
+## Season 01 homepage invitation
+
+The landing page takeover loads four static files from `public/assets/` and reads live status from `GET /api/season`. Change its headline, tagline, provisional note, or visibility in **Host dashboard → Season 01 → Homepage invitation**; no redeploy is needed. Keep **Applications open** unticked until the event and security arrangements are verified.
 
 ## If `/health` says `sqlite-file` or `durable:false`
 

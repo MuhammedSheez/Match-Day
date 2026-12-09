@@ -18,11 +18,13 @@ function renderLanding(options = {}) {
       <nav class="nav shell" aria-label="Primary">
         ${brandHTML()}
         <div class="nav-links">
+          <a href="#season-01">Season 01</a>
           <a href="#features">Features</a>
           <a href="#how">How it works</a>
           <a href="#demo">Live demo</a>
         </div>
         ${navMenuHTML([
+          '<a href="#season-01">Season 01</a>',
           '<a href="#features">Features</a>',
           '<a href="#how">How it works</a>',
           '<a href="#demo">Live demo</a>',
@@ -43,8 +45,8 @@ function renderLanding(options = {}) {
         <div class="reveal">
           <span class="eyebrow"><span class="dot"></span> Tournament operations, sorted</span>
           <h1>Run the tournament.<br>Not the <em>group chat</em>.</h1>
-          <p class="lede">Create your cup, approve squads, draw groups, schedule every pitch and give each captain a code to follow their team. One link — no accounts, no spreadsheet chaos.</p>
           <p class="hero-slogan">Matchday &mdash; Where Every Game Matters.</p>
+          <p class="lede">Create your cup, approve squads, draw groups, schedule every pitch and give each captain a code to follow their team. One link - no accounts, no spreadsheet chaos.</p>
           <div class="hero-actions">
             <a class="btn btn-primary" href="#create">${icon('plus')} Create a tournament</a>
             <a class="btn btn-ghost" href="#join">${icon('key')} I have a team code</a>
@@ -82,6 +84,56 @@ function renderLanding(options = {}) {
             <div class="board-row"><span><strong>Sharks</strong> vs Tigers</span><span class="time">21:00</span></div>
           </div>
           <div class="board-code"><span>Your team code</span><code>LIONS</code></div>
+        </div>
+      </section>
+
+      <section class="season-takeover" id="season-01" data-season-invite aria-labelledby="season-takeover-title">
+        <img class="season-takeover-bg" src="/assets/matchday-cup-s01-stadium.jpg" alt="" width="1100" height="1466" loading="lazy" decoding="async">
+        <div class="season-takeover-shade" aria-hidden="true"></div>
+        <div class="season-takeover-glow" aria-hidden="true"></div>
+        <div class="season-takeover-inner">
+          <div class="season-takeover-copy">
+            <div class="season-brand">
+              <img class="season-logo" src="/assets/matchday-cup-s01-logo.png" alt="Matchday Cup Season 01" width="720" height="720" loading="lazy" decoding="async">
+              <span class="season-status" data-season-status><span class="dot"></span> Season 01 · Provisional</span>
+            </div>
+            <p class="season-kicker"><span class="dot"></span> The inaugural competition</p>
+            <h2 class="season-title" id="season-takeover-title">
+              <span class="season-title-line">The first</span>
+              <span class="season-title-line season-title-accent">Matchday Cup.</span>
+            </h2>
+            <p class="season-tagline" data-season-tagline>16 planned teams. 7-a-side football. One champion. A new Matchday tradition begins at IISJ.</p>
+            <ul class="season-facts" aria-label="Season 01 format">
+              <li><strong>16</strong><span>planned teams</span></li>
+              <li><strong>7-a-side</strong><span>football</span></li>
+              <li><strong>1</strong><span>champion</span></li>
+            </ul>
+            <div class="season-actions">
+              <a class="btn btn-primary season-cta" data-season-apply href="#/season/season-01/apply">Apply as Captain ${icon('arrow')}</a>
+              <a class="btn btn-ghost season-cta" data-season-portal href="#/season/season-01/captain">${icon('key')} Enter Captain's Portal</a>
+              <a class="season-explore" data-season-explore href="#/season/season-01">Explore Season 01 <span aria-hidden="true">&rarr;</span></a>
+            </div>
+            <p class="season-provisional" data-season-note>Details are provisional until confirmed by the organiser.</p>
+          </div>
+          <div class="season-takeover-art" aria-hidden="true">
+            <div class="season-art-frame">
+              <img src="/assets/matchday-cup-s01-keyart.jpg" alt="" width="820" height="1093" loading="lazy" decoding="async">
+              <span class="season-art-sheen"></span>
+            </div>
+            <img class="season-trophy" src="/assets/matchday-cup-s01-trophy.jpg" alt="" width="760" height="760" loading="lazy" decoding="async">
+            <span class="season-orbit season-orbit-a"></span>
+            <span class="season-orbit season-orbit-b"></span>
+          </div>
+        </div>
+        <div class="season-new-strip">
+          <span class="season-new-label">New on Matchday</span>
+          <ul>
+            <li>Season 01 applications</li>
+            <li>Hashed captain codes</li>
+            <li>Squad lock &amp; review</li>
+            <li>Encrypted backups</li>
+            <li>Conflict-free scheduling</li>
+          </ul>
         </div>
       </section>
 
@@ -257,6 +309,144 @@ function renderLanding(options = {}) {
   }
 
   setupLandingReveals();
+  hydrateSeasonInvite();
+}
+
+/* --------------------------------------------------------------------------
+   Season 01 homepage takeover
+   The section renders in a safe provisional state, then upgrades itself from
+   the public season API. Administrators can hide or reword it from the
+   Season 01 settings tab; no source change is needed.
+   -------------------------------------------------------------------------- */
+let seasonInviteToken = 0;
+
+function splitSeasonHeadline(text) {
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+  if (words.length < 2) return [String(text || '').trim(), ''];
+  const mid = Math.ceil(words.length / 2);
+  return [words.slice(0, mid).join(' '), words.slice(mid).join(' ')];
+}
+
+async function hydrateSeasonInvite() {
+  const section = app.querySelector('[data-season-invite]');
+  if (!section) return;
+  const token = ++seasonInviteToken;
+  setupSeasonInviteAnimation(section);
+
+  let season = null;
+  try {
+    const data = await api('/season');
+    season = data && data.season;
+  } catch {
+    // Keep the static, provisional invitation if the API is unavailable.
+  }
+  if (token !== seasonInviteToken || !section.isConnected) return;
+
+  const invitation = (season && season.invitation) || {};
+  const seasonSlug = (season && season.slug) || 'season-01';
+  if (season && invitation.enabled === false) {
+    section.remove();
+    app.querySelectorAll('a[href="#season-01"]').forEach((link) => {
+      link.href = '#/season/' + seasonSlug;
+    });
+    return;
+  }
+  if (!season) return;
+
+  const slug = seasonSlug;
+  const headline = splitSeasonHeadline(invitation.headline || 'The inaugural Matchday Cup');
+  const lines = section.querySelectorAll('.season-title-line');
+  if (lines[0]) lines[0].textContent = headline[0];
+  if (lines[1]) lines[1].textContent = headline[1];
+
+  const tagline = section.querySelector('[data-season-tagline]');
+  if (tagline && invitation.tagline) tagline.textContent = invitation.tagline;
+
+  const teamLimitFact = section.querySelector('.season-facts strong');
+  const teamLimit = Number(season.teamLimit || 16);
+  if (teamLimitFact && teamLimit > 0) teamLimitFact.textContent = String(teamLimit);
+
+  const note = section.querySelector('[data-season-note]');
+  if (note) note.textContent = invitation.note || 'Details are provisional until confirmed by the organiser.';
+
+  const status = section.querySelector('[data-season-status]');
+  const apply = section.querySelector('[data-season-apply]');
+  const portal = section.querySelector('[data-season-portal]');
+  const explore = section.querySelector('[data-season-explore]');
+  if (portal) portal.href = '#/season/' + slug + '/captain';
+  if (explore) explore.href = '#/season/' + slug;
+
+  let label = 'Season 01';
+  let stateClass = 'is-provisional';
+  if (season.status === 'completed') {
+    label = 'Season 01 · Completed';
+    stateClass = 'is-closed';
+  } else if (!season.published) {
+    label = 'Season 01 · Coming soon';
+    stateClass = 'is-soon';
+  } else if (season.canApply) {
+    label = 'Season 01 · Applications open';
+    stateClass = 'is-open';
+  } else {
+    label = 'Season 01 · Applications closed';
+    stateClass = 'is-closed';
+  }
+  if (status) {
+    status.className = 'season-status ' + stateClass;
+    status.innerHTML = '<span class="dot"></span> ' + esc(label);
+  }
+  section.dataset.state = stateClass.replace('is-', '');
+  if (apply) {
+    if (season.canApply) {
+      apply.href = '#/season/' + slug + '/apply';
+      apply.innerHTML = 'Apply as Captain ' + icon('arrow');
+      apply.classList.remove('is-closed');
+      apply.removeAttribute('aria-disabled');
+      apply.removeAttribute('title');
+    } else {
+      apply.href = '#/season/' + slug;
+      apply.innerHTML = 'Applications closed ' + icon('arrow');
+      apply.classList.add('is-closed');
+      apply.removeAttribute('aria-disabled');
+      apply.title = 'Applications are currently closed. Open Season 01 for details.';
+    }
+  }
+}
+
+function setupSeasonInviteAnimation(section) {
+  if (!section || section.dataset.animated === '1') return;
+  section.dataset.animated = '1';
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduceMotion || !('IntersectionObserver' in window)) {
+    section.classList.add('season-live');
+    return;
+  }
+
+  const observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      section.classList.add('season-live');
+      observer.disconnect();
+    }
+  }, { threshold: 0.16 });
+  observer.observe(section);
+
+  let frame = 0;
+  section.addEventListener('pointermove', (event) => {
+    if (!section.classList.contains('season-live') || frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      const rect = section.getBoundingClientRect();
+      const px = (event.clientX - rect.left) / rect.width - 0.5;
+      const py = (event.clientY - rect.top) / rect.height - 0.5;
+      section.style.setProperty('--season-px', px.toFixed(3));
+      section.style.setProperty('--season-py', py.toFixed(3));
+    });
+  }, { passive: true });
+  section.addEventListener('pointerleave', () => {
+    section.style.setProperty('--season-px', '0');
+    section.style.setProperty('--season-py', '0');
+  });
 }
 
 /* Scroll-in reveals for the landing page. The hidden state is only applied

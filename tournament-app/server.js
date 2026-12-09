@@ -6,6 +6,7 @@ const path = require('node:path');
 const { db, ready, refresh, acquireLock, persist, storageInfo } = require('./db');
 const { seedDemo } = require('./seed');
 const domain = require('./domain');
+const season = require('./season');
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -113,6 +114,8 @@ function isCredentialPath(pathname) {
   return pathname.startsWith('/api/host')
     || pathname.startsWith('/api/team/')
     || pathname === '/api/teams/join'
+    || pathname === '/api/season/captain/login'
+    || pathname.startsWith('/api/season/admin')
     || /^\/api\/tournaments\/[A-Za-z0-9-]+$/.test(pathname);
 }
 
@@ -261,12 +264,14 @@ function updateTournamentSettings(tournament, body) {
   if (!Number.isInteger(minutes) || minutes < 10 || minutes > 180) throw domain.httpError(400, 'Match length must be between 10 and 180 minutes.');
   const rest = body.restMinutes !== undefined ? Number(body.restMinutes) : domain.restMinutes(tournament);
   if (!Number.isInteger(rest) || rest < 0 || rest > 180) throw domain.httpError(400, 'Minimum rest must be between 0 and 180 minutes.');
+  const TIEBREAK_ORDERS = ['goal_diff,goals_for,name', 'goals_for,goal_diff,name', 'wins,goal_diff,goals_for,name'];
+  const tiebreakOrder = TIEBREAK_ORDERS.includes(body.tiebreakOrder) ? body.tiebreakOrder : (tournament.tiebreak_order || TIEBREAK_ORDERS[0]);
 
   db.prepare(`
     UPDATE tournaments SET name = ?, format = ?, status = ?, group_count = ?, qualifiers_per_group = ?,
-      points_win = ?, points_draw = ?, points_loss = ?, match_minutes = ?, rest_minutes = ?, updated_at = ?
+      points_win = ?, points_draw = ?, points_loss = ?, tiebreak_order = ?, match_minutes = ?, rest_minutes = ?, updated_at = ?
     WHERE id = ?
-  `).run(name, format, status, groupCount, qualifiers, win, draw, loss, minutes, rest, domain.nowISO(), tournament.id);
+  `).run(name, format, status, groupCount, qualifiers, win, draw, loss, tiebreakOrder, minutes, rest, domain.nowISO(), tournament.id);
   domain.logActivity(tournament.id, 'Settings updated', `${name} · ${format === 'knockout' ? 'knockout only' : 'groups + knockout'}`);
   return domain.getTournamentById(tournament.id);
 }
@@ -565,6 +570,144 @@ async function handleApi(req, res, url) {
       venueIds: body.venueIds
     });
     return sendJson(res, 200, { ...result, view: viewFor(tournament, 'host') });
+  }
+
+  // --- Season 01 (public/admin/captain) ---
+  if (pathname === '/api/season' && method === 'GET') {
+    const sec = season.ensureSeason();
+    return sendJson(res, 200, { season: season.publicSeasonView(sec) });
+  }
+
+  if (pathname === '/api/season/apply' && method === 'POST') {
+    const rl = hit('season-apply:' + clientIp(req), 10 * 60 * 1000);
+    if (rl.count > 10) return sendError(res, 429, 'Too many applications from this connection. Please wait and try again.');
+    const body = await readBody(req);
+    const result = season.submitApplication(body);
+    return sendJson(res, 201, { ok: true, application: result });
+  }
+
+  if (pathname === '/api/season/admin' && method === 'GET') {
+    season.requireSeasonAdmin(req);
+    const sec = season.ensureSeason();
+    return sendJson(res, 200, { season: season.hostSeasonView(sec) });
+  }
+
+  if (pathname === '/api/season/admin/settings' && method === 'PATCH') {
+    const auth = season.requireSeasonAdmin(req);
+    const body = await readBody(req);
+    const updated = season.updateSeasonSettings(body, auth.actor);
+    return sendJson(res, 200, { ok: true, season: season.hostSeasonView(updated) });
+  }
+
+  if (pathname === '/api/season/admin/announcement' && method === 'POST') {
+    const auth = season.requireSeasonAdmin(req);
+    const sec = season.ensureSeason();
+    const body = await readBody(req);
+    season.createAnnouncement(sec.id, body, auth.actor);
+    return sendJson(res, 201, { ok: true, season: season.hostSeasonView(season.getSeasonById(sec.id)) });
+  }
+
+  m = pathname.match(/^\/api\/season\/admin\/announcement\/([A-Za-z0-9_-]+)$/);
+  if (m && method === 'DELETE') {
+    const auth = season.requireSeasonAdmin(req);
+    const sec = season.ensureSeason();
+    season.deleteAnnouncement(sec.id, m[1], auth.actor);
+    return sendJson(res, 200, { ok: true, season: season.hostSeasonView(season.getSeasonById(sec.id)) });
+  }
+
+  m = pathname.match(/^\/api\/season\/admin\/applications\/([A-Za-z0-9_-]+)\/status$/);
+  if (m && method === 'POST') {
+    const auth = season.requireSeasonAdmin(req);
+    const body = await readBody(req);
+    season.setApplicationStatus(m[1], String(body.status || ''), body.note || '', auth.actor);
+    const sec = season.ensureSeason();
+    return sendJson(res, 200, { ok: true, season: season.hostSeasonView(season.getSeasonById(sec.id)) });
+  }
+
+  m = pathname.match(/^\/api\/season\/admin\/applications\/([A-Za-z0-9_-]+)$/);
+  if (m && method === 'PATCH') {
+    const auth = season.requireSeasonAdmin(req);
+    const body = await readBody(req);
+    season.updateApplicationFields(m[1], body, auth.actor);
+    const sec = season.ensureSeason();
+    return sendJson(res, 200, { ok: true, season: season.hostSeasonView(season.getSeasonById(sec.id)) });
+  }
+
+  m = pathname.match(/^\/api\/season\/admin\/applications\/([A-Za-z0-9_-]+)\/issue-code$/);
+  if (m && method === 'POST') {
+    const auth = season.requireSeasonAdmin(req);
+    const result = season.issueCaptainCode(m[1], auth.actor);
+    const sec = season.ensureSeason();
+    return sendJson(res, 200, { ok: true, issued: result, season: season.hostSeasonView(season.getSeasonById(sec.id)) });
+  }
+
+  m = pathname.match(/^\/api\/season\/admin\/applications\/([A-Za-z0-9_-]+)\/revoke-code$/);
+  if (m && method === 'POST') {
+    const auth = season.requireSeasonAdmin(req);
+    season.revokeCaptainCode(m[1], auth.actor);
+    const sec = season.ensureSeason();
+    return sendJson(res, 200, { ok: true, season: season.hostSeasonView(season.getSeasonById(sec.id)) });
+  }
+
+  m = pathname.match(/^\/api\/season\/admin\/applications\/([A-Za-z0-9_-]+)\/payment$/);
+  if (m && method === 'POST') {
+    const auth = season.requireSeasonAdmin(req);
+    const body = await readBody(req);
+    season.setPaymentStatus(m[1], String(body.paymentStatus || ''), body.note || '', auth.actor);
+    const sec = season.ensureSeason();
+    return sendJson(res, 200, { ok: true, season: season.hostSeasonView(season.getSeasonById(sec.id)) });
+  }
+
+  m = pathname.match(/^\/api\/season\/admin\/applications\/([A-Za-z0-9_-]+)\/squad-lock$/);
+  if (m && method === 'POST') {
+    const auth = season.requireSeasonAdmin(req);
+    const body = await readBody(req);
+    season.setSquadLock(m[1], Boolean(body.locked), auth.actor);
+    const sec = season.ensureSeason();
+    return sendJson(res, 200, { ok: true, season: season.hostSeasonView(season.getSeasonById(sec.id)) });
+  }
+
+  if (pathname === '/api/season/admin/export' && method === 'GET') {
+    season.requireSeasonAdmin(req);
+    const sec = season.ensureSeason();
+    const csv = season.exportApplicationsCsv(sec.id);
+    res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="season-01-applications.csv"', 'Cache-Control': 'no-store' });
+    res.end(csv);
+    return;
+  }
+
+  if (pathname === '/api/season/admin/analytics' && method === 'GET') {
+    season.requireSeasonAdmin(req);
+    const sec = season.ensureSeason();
+    return sendJson(res, 200, { analytics: season.seasonAnalytics(sec.id) });
+  }
+
+  if (pathname === '/api/season/captain/login' && method === 'POST') {
+    const rl = hit('captain-login:' + clientIp(req), 10 * 60 * 1000);
+    if (rl.count > 15) return sendError(res, 429, 'Too many sign-in attempts. Please wait and try again.');
+    const body = await readBody(req);
+    const result = season.captainLogin(body);
+    return sendJson(res, 200, { ok: true, ...result });
+  }
+
+  if (pathname === '/api/season/captain/me' && method === 'GET') {
+    const auth = season.requireCaptain(req);
+    return sendJson(res, 200, { ok: true, portal: season.captainPortalView(auth.app, auth.season) });
+  }
+
+  if (pathname === '/api/season/captain/squad' && method === 'PUT') {
+    const auth = season.requireCaptain(req);
+    const body = await readBody(req);
+    const squad = season.saveCaptainSquad(auth.app, auth.season, body);
+    return sendJson(res, 200, { ok: true, squad, portal: season.captainPortalView(auth.app, auth.season) });
+  }
+
+  if (pathname === '/api/season/captain/logout' && method === 'POST') {
+    try {
+      const auth = season.requireCaptain(req);
+      db.prepare('UPDATE season_applications SET captain_session_hash=NULL, captain_session_expires_at=NULL, updated_at=? WHERE id=?').run(new Date().toISOString(), auth.app.id);
+    } catch (e) { /* ignore */ }
+    return sendJson(res, 200, { ok: true });
   }
 
   // --- Host: venues ---

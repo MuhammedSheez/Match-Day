@@ -93,7 +93,9 @@ const ICONS = {
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
   chevron: '<path d="m9 18 6-6-6-6"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
-  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2"/>'
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2"/>',
+  phone: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.3 1.8.6 2.6a2 2 0 0 1-.5 2.1L8 9.6a16 16 0 0 0 6 6l1.2-1.2a2 2 0 0 1 2.1-.5c.8.3 1.7.5 2.6.6a2 2 0 0 1 1.7 2z"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>'
 };
 
 function icon(name, cls = '') {
@@ -224,7 +226,7 @@ function groupNameSpaced(name) {
    API
    ========================================================================== */
 async function api(path, options = {}) {
-  const headers = { 'Content-Type': 'application/json' };
+  const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
   if (options.host) headers['x-host-code'] = options.hostCode || state.hostCode;
   let response;
   try {
@@ -471,6 +473,7 @@ function creditHTML(context = '') {
     </div>
     <div class="footer-author">
       <span>Designed and developed by <strong>Muhammed Sheez</strong></span>
+      <a class="credit-link" href="https://www.instagram.com/matchday_game/" target="_blank" rel="noopener noreferrer">Official Instagram @matchday_game</a>
       <a class="credit-link" href="https://www.instagram.com/mohd_sheezz/" target="_blank" rel="noopener noreferrer">Instagram @mohd_sheezz</a>
     </div>
     <div class="footer-legal">© 2026 Muhammed Sheez. All rights reserved.</div>
@@ -486,6 +489,7 @@ function footerHTML(context = '') {
 function authCreditHTML() {
   return `<div class="auth-credit">
     Designed and developed by <strong>Muhammed Sheez</strong><br>
+    <a href="https://www.instagram.com/matchday_game/" target="_blank" rel="noopener noreferrer">Matchday on Instagram @matchday_game</a><br>
     <a href="https://www.instagram.com/mohd_sheezz/" target="_blank" rel="noopener noreferrer">Instagram @mohd_sheezz</a> · © 2026 Muhammed Sheez. All rights reserved.
   </div>`;
 }

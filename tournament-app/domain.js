@@ -260,7 +260,7 @@ function syncTournamentCompletion(tournamentId) {
     .run(status, nowISO(), tournamentId, status);
 }
 
-function computeStandings(groupTeams, groupMatches, points) {
+function computeStandings(groupTeams, groupMatches, points, tiebreakOrder) {
   const table = new Map();
   for (const team of groupTeams) {
     table.set(team.id, {
@@ -311,12 +311,19 @@ function computeStandings(groupTeams, groupMatches, points) {
 
   const rows = Array.from(table.values());
   for (const row of rows) row.goalDiff = row.goalsFor - row.goalsAgainst;
-  rows.sort((x, y) =>
-    y.points - x.points ||
-    y.goalDiff - x.goalDiff ||
-    y.goalsFor - x.goalsFor ||
-    x.name.localeCompare(y.name)
-  );
+  const keys = String(tiebreakOrder || 'goal_diff,goals_for,name')
+    .split(',')
+    .map((key) => key.trim())
+    .filter(Boolean);
+  rows.sort((x, y) => {
+    if (y.points - x.points) return y.points - x.points;
+    for (const key of keys) {
+      if (key === 'wins' && y.won - x.won) return y.won - x.won;
+      if (key === 'goal_diff' && y.goalDiff - x.goalDiff) return y.goalDiff - x.goalDiff;
+      if (key === 'goals_for' && y.goalsFor - x.goalsFor) return y.goalsFor - x.goalsFor;
+    }
+    return x.name.localeCompare(y.name);
+  });
   rows.forEach((row, index) => { row.position = index + 1; });
   return rows;
 }
@@ -336,7 +343,7 @@ function buildGroups(tournament, teams, matches, teamOpts = {}) {
     groups.push({
       name,
       teams: groupTeams.map((team) => serializeTeam(team, teamOpts)),
-      standings: computeStandings(groupTeams, groupMatches, points)
+      standings: computeStandings(groupTeams, groupMatches, points, tournament.tiebreak_order)
     });
   }
   return groups;
@@ -491,6 +498,7 @@ function buildView(tournament, opts = {}) {
         draw: tournament.points_draw,
         loss: tournament.points_loss
       },
+      tiebreakOrder: tournament.tiebreak_order || 'goal_diff,goals_for,name',
       createdAt: tournament.created_at,
       updatedAt: tournament.updated_at
     },

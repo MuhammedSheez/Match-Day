@@ -15,25 +15,34 @@ const DATA_DIR = process.env.DATA_DIR
 const dbPath = path.join(DATA_DIR, 'matchday.db');
 
 // Snapshots are encrypted before they leave the process, so even a guessed or
-// leaked blob URL only ever exposes ciphertext. Writes replace one fixed blob
-// atomically, which avoids depending on eventually-consistent listings to find
-// the newest copy. The legacy prefix is kept only so an older deployed
-// snapshot can be read once and then deleted.
-const CURRENT_SNAPSHOT_PATH = 'matchday/secure/current.db.enc';
-const SNAPSHOT_PREFIX = 'matchday/secure/db-';
+// leaked blob URL only ever exposes ciphertext. Every write creates a brand new
+// blob with a unique pathname instead of overwriting an existing one: Vercel
+// Blob can take up to 60 seconds to propagate overwrites through its CDN, which
+// previously let warm instances read a stale snapshot and save it back over
+// newer data. New blobs are visible to list()/get() immediately (Vercel's own
+// "treat blobs as immutable" guidance), so readers always fetch the newest copy.
+const SNAPSHOT_FOLDER = 'matchday/secure/';
+const SNAPSHOT_PREFIX = 'matchday/secure/snap-';
+const CURRENT_SNAPSHOT_PATH = 'matchday/secure/current.db.enc'; // legacy mirror
+const LEGACY_ROLLING_PREFIX = 'matchday/secure/db-';
 const LEGACY_PREFIX = 'matchday/db-';
 const LOCK_PATH = 'matchday/secure/lock';
-const KEEP_SNAPSHOTS = 2;
 const ENC_MAGIC = Buffer.from('MDDB1', 'utf8');
+const KEEP_SNAPSHOTS = 3;
 const LOCK_STALE_MS = 30000;
 const LOCK_WAIT_MS = 6000;
 
 let realDb = null;
 let latestSnapshotVersion = null;
+let latestSnapshotPath = null;
+let lastCurrentEtag = null;
+let lastListAt = 0;
+let snapshotWriteCount = 0;
 let readyPromise = null;
 let downloadedSnapshot = false;
 let legacySnapshotRestored = false;
 let usingFallbackSnapshot = false;
+let legacyPruneDone = false;
 
 const db = new Proxy({}, {
   get(_target, prop) {
@@ -84,6 +93,7 @@ function openDatabase() {
       points_win INTEGER NOT NULL DEFAULT 3,
       points_draw INTEGER NOT NULL DEFAULT 1,
       points_loss INTEGER NOT NULL DEFAULT 0,
+      tiebreak_order TEXT NOT NULL DEFAULT 'goal_diff,goals_for,name',
       match_minutes INTEGER NOT NULL DEFAULT 90,
       rest_minutes INTEGER NOT NULL DEFAULT 30,
       created_at TEXT NOT NULL,
@@ -150,16 +160,135 @@ function openDatabase() {
       created_at TEXT NOT NULL
     );
 
+    -- Season 01 (additive, future-season capable)
+    CREATE TABLE IF NOT EXISTS seasons (
+      id TEXT PRIMARY KEY,
+      slug TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'draft',
+      published INTEGER NOT NULL DEFAULT 0,
+      captain_portal_enabled INTEGER NOT NULL DEFAULT 0,
+      payments_enabled INTEGER NOT NULL DEFAULT 0,
+      applications_open INTEGER NOT NULL DEFAULT 0,
+      show_sponsors INTEGER NOT NULL DEFAULT 0,
+      show_ads INTEGER NOT NULL DEFAULT 0,
+      team_limit INTEGER NOT NULL DEFAULT 16,
+      min_players INTEGER NOT NULL DEFAULT 7,
+      max_players INTEGER NOT NULL DEFAULT 9,
+      application_fee_amount TEXT,
+      application_fee_currency TEXT DEFAULT 'SAR',
+      registration_window_start TEXT,
+      registration_window_end TEXT,
+      season_start_date TEXT,
+      format_summary TEXT,
+      prize_title TEXT DEFAULT 'Champions prize',
+      prize_amount TEXT DEFAULT 'SAR 300',
+      prize_notes TEXT DEFAULT 'Champions only. Independently funded. No other prize categories unless explicitly announced.',
+      prize_confirmed INTEGER NOT NULL DEFAULT 0,
+      rules_text TEXT,
+      eligibility_text TEXT,
+      schedule_notes TEXT,
+      sponsors_json TEXT,
+      config_json TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS season_applications (
+      id TEXT PRIMARY KEY,
+      season_id TEXT NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
+      reference TEXT NOT NULL UNIQUE,
+      full_name TEXT NOT NULL,
+      grade TEXT NOT NULL,
+      section TEXT,
+      phone TEXT NOT NULL,
+      email TEXT,
+      guardian_name TEXT,
+      guardian_phone TEXT,
+      guardian_confirmed INTEGER NOT NULL DEFAULT 0,
+      team_name TEXT NOT NULL,
+      preferred_role TEXT,
+      experience TEXT,
+      notes TEXT,
+      eligibility_confirmed INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'pending',
+      review_note TEXT,
+      captain_code_hash TEXT,
+      captain_code_issued_at TEXT,
+      captain_code_expires_at TEXT,
+      captain_session_hash TEXT,
+      captain_session_expires_at TEXT,
+      captain_last_login_at TEXT,
+      payment_status TEXT NOT NULL DEFAULT 'not_required',
+      payment_note TEXT,
+      team_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS season_squads (
+      id TEXT PRIMARY KEY,
+      application_id TEXT NOT NULL UNIQUE REFERENCES season_applications(id) ON DELETE CASCADE,
+      season_id TEXT NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
+      locked INTEGER NOT NULL DEFAULT 0,
+      submitted_at TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS season_players (
+      id TEXT PRIMARY KEY,
+      squad_id TEXT NOT NULL REFERENCES season_squads(id) ON DELETE CASCADE,
+      full_name TEXT NOT NULL,
+      grade TEXT NOT NULL,
+      section TEXT,
+      role TEXT,
+      position TEXT,
+      jersey_number INTEGER,
+      is_captain INTEGER NOT NULL DEFAULT 0,
+      notes TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS season_announcements (
+      id TEXT PRIMARY KEY,
+      season_id TEXT NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      audience TEXT NOT NULL DEFAULT 'public',
+      published INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS season_audit (
+      id TEXT PRIMARY KEY,
+      season_id TEXT NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
+      actor TEXT NOT NULL,
+      action TEXT NOT NULL,
+      detail TEXT,
+      created_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_teams_tournament ON teams(tournament_id);
     CREATE INDEX IF NOT EXISTS idx_players_team ON players(team_id);
     CREATE INDEX IF NOT EXISTS idx_matches_tournament ON matches(tournament_id);
     CREATE INDEX IF NOT EXISTS idx_venues_tournament ON venues(tournament_id);
     CREATE INDEX IF NOT EXISTS idx_activity_tournament ON activity_log(tournament_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_season_apps_season ON season_applications(season_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_season_apps_status ON season_applications(season_id, status);
+    CREATE INDEX IF NOT EXISTS idx_season_players_squad ON season_players(squad_id);
+    CREATE INDEX IF NOT EXISTS idx_season_announcements_season ON season_announcements(season_id, created_at);
   `);
 
   // Older databases predate scheduling settings; add them in place.
   ensureColumn('tournaments', 'match_minutes', 'INTEGER NOT NULL DEFAULT 90');
   ensureColumn('tournaments', 'rest_minutes', 'INTEGER NOT NULL DEFAULT 30');
+  ensureColumn('tournaments', 'tiebreak_order', "TEXT NOT NULL DEFAULT 'goal_diff,goals_for,name'");
+
+  // Season 01 additive columns (safe on existing DBs)
+  ensureColumn('seasons', 'linked_tournament_id', 'TEXT');
+  ensureColumn('seasons', 'linked_public_code', 'TEXT');
+  ensureColumn('seasons', 'registration_fee_note', "TEXT DEFAULT ''");
 }
 
 function closeDatabase() {
@@ -173,21 +302,50 @@ function blobSdk() {
   return require('@vercel/blob');
 }
 
-function snapshotIdOf(pathname) {
-  const base = String(pathname || '').slice(String(pathname || '').lastIndexOf('/') + 1);
-  const match = /^db-(\d+)-/.exec(base);
-  return match ? Number(match[1]) : 0;
+function snapshotBase(pathname) {
+  return String(pathname || '').slice(String(pathname || '').lastIndexOf('/') + 1);
+}
+
+function snapshotTimestamp(entry) {
+  const base = snapshotBase(entry.pathname);
+  const immutable = /^snap-(\d{13,})-/.exec(base);
+  if (immutable) return Number(immutable[1]);
+  const rolling = /^db-(\d+)-/.exec(base);
+  if (rolling) return Number(rolling[1]);
+  // Legacy fixed snapshot (current.db.enc) has no timestamp in its name.
+  const uploaded = new Date(entry.uploadedAt).getTime();
+  return Number.isFinite(uploaded) ? uploaded : 0;
 }
 
 function sortNewestFirst(blobs) {
   return blobs.slice().sort((a, b) => {
-    // Legacy snapshots carried a millisecond timestamp. Sort by that id first
-    // because Blob listings can report the same uploadedAt for rapid writes,
-    // and fall back to the upload time only when no id is present.
-    const byId = snapshotIdOf(b.pathname) - snapshotIdOf(a.pathname);
-    if (byId) return byId;
-    return new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime();
+    // Sort by the timestamp encoded in the pathname first: Blob listings can
+    // report identical uploadedAt values for rapid writes, and a pathname
+    // timestamp is monotonic per writer.
+    const byTime = snapshotTimestamp(b) - snapshotTimestamp(a);
+    if (byTime) return byTime;
+    return String(b.pathname).localeCompare(String(a.pathname));
   });
+}
+
+function isEncryptedSnapshot(entry) {
+  const base = snapshotBase(entry && entry.pathname);
+  return /^(?:snap-\d+-[a-z0-9]+|current|db-\d+-[a-z0-9]+)\.db\.enc$/i.test(base);
+}
+
+function isImmutableSnapshot(entry) {
+  const base = snapshotBase(entry && entry.pathname);
+  return /^snap-\d+-[a-z0-9]+\.db\.enc$/i.test(base);
+}
+
+async function currentEtag() {
+  const { head } = blobSdk();
+  try {
+    const current = await head(CURRENT_SNAPSHOT_PATH);
+    return current ? current.etag : null;
+  } catch (err) {
+    return null;
+  }
 }
 
 function snapshotSecret() {
@@ -236,70 +394,89 @@ async function listNewest(prefix) {
   return sortNewestFirst(blobs || [])[0] || null;
 }
 
-async function fetchSnapshot(entry, options = {}) {
-  const pathname = entry.pathname || CURRENT_SNAPSHOT_PATH;
-  const { get } = blobSdk();
+/**
+ * Locate the newest database snapshot. Snapshots are written to unique,
+ * immutable pathnames because an overwritten blob can serve its previous
+ * content for up to a minute. `list()` exposes new blobs immediately, so the
+ * newest immutable snapshot is the source of truth. The legacy fixed-path
+ * snapshot and rolling `db-*` blobs are only used before the first immutable
+ * write (migration); afterwards they are ignored so an older deployment cannot
+ * roll the database back.
+ */
+async function findLatestSnapshot() {
+  const { list, head } = blobSdk();
+  try {
+    const { blobs } = await list({ prefix: SNAPSHOT_FOLDER, limit: 1000 });
+    lastListAt = Date.now();
+    const candidates = (blobs || []).filter(isEncryptedSnapshot);
+    const immutable = candidates.filter(isImmutableSnapshot);
+    if (immutable.length) return sortNewestFirst(immutable)[0];
+    if (candidates.length) return sortNewestFirst(candidates)[0];
+  } catch (err) {
+    console.error('[storage] Could not list database snapshots.', err);
+  }
+  try {
+    return await head(CURRENT_SNAPSHOT_PATH);
+  } catch (err) {
+    if (!blobErrorKind(err).missing) {
+      console.error('[storage] Could not inspect the legacy snapshot.', err);
+    }
+    return null;
+  }
+}
 
-  // Prefer the authenticated Blob API. Public CDN URLs can serve a stale cached
-  // copy even after overwrite, which would roll the database back.
+function cacheBustedUrl(entry) {
+  const source = entry.downloadUrl || entry.url;
+  const url = new URL(source);
+  // Public blobs are cached by the CDN (minimum one minute) and the public
+  // `get()` helper ignores `useCache`. A unique query string guarantees a cache
+  // MISS, so even the mutable fixed snapshot is read at its current version.
+  // Do not add arbitrary params such as `cache=0`: the Blob CDN rejects unknown
+  // query parameters with HTTP 400.
+  url.searchParams.set('v', `${entry.etag || ''}-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+  return url;
+}
+
+async function fetchSnapshot(entry, options = {}) {
+  let lastError = null;
+
+  // Direct, cache-busted download is the primary path: it works for public
+  // stores without authentication and never returns a cached older version.
+  try {
+    const res = await fetch(cacheBustedUrl(entry), {
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' }
+    });
+    if (!res.ok) throw new Error(`Snapshot download failed with HTTP ${res.status}.`);
+    const raw = Buffer.from(await res.arrayBuffer());
+    if (!raw.length) throw new Error('Snapshot download was empty.');
+    return decryptSnapshot(raw);
+  } catch (err) {
+    lastError = err;
+  }
+
+  // Fallback for older SDKs, private stores or restricted networks.
+  const { get } = blobSdk();
   if (typeof get === 'function') {
     for (const access of ['private', 'public']) {
       try {
-        const result = await get(pathname, { access, useCache: false });
+        const result = await get(entry.pathname || CURRENT_SNAPSHOT_PATH, { access, useCache: false });
         if (result && result.statusCode === 200 && result.stream) {
           const raw = Buffer.from(await new Response(result.stream).arrayBuffer());
           if (!raw.length) throw new Error('Snapshot download was empty.');
           return decryptSnapshot(raw);
         }
       } catch (err) {
-        // Try the next access mode / fallback.
+        lastError = err;
         if (options.strict) throw err;
       }
     }
   }
-
-  // Fallback for older SDKs/mocks: fetch the blob URL with an aggressive cache buster.
-  const source = entry.downloadUrl || entry.url;
-  const url = new URL(source);
-  url.searchParams.set('v', options.bust ? `force-${Date.now()}-${Math.random().toString(16).slice(2)}` : (entry.etag || String(Date.now())));
-  url.searchParams.set('cache', '0');
-  const res = await fetch(url, { cache: 'no-store', headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } });
-  if (!res.ok) throw new Error(`Snapshot download failed with HTTP ${res.status}.`);
-  const raw = Buffer.from(await res.arrayBuffer());
-  if (!raw.length) throw new Error('Snapshot download was empty.');
-  return decryptSnapshot(raw);
-}
-
-async function headCurrentSnapshot() {
-  const { head, list } = blobSdk();
-  try {
-    return await head(CURRENT_SNAPSHOT_PATH);
-  } catch (err) {
-    if (!blobErrorKind(err).missing) {
-      // Fall through to a list lookup below; head can fail transiently.
-      console.error('[storage] head() missed the current snapshot, trying list().', err);
-    }
-  }
-  try {
-    const { blobs } = await list({ prefix: CURRENT_SNAPSHOT_PATH, limit: 5 });
-    const match = (blobs || []).find((entry) => entry.pathname === CURRENT_SNAPSHOT_PATH) || (blobs || [])[0] || null;
-    if (match) return match;
-  } catch (err) {
-    console.error('[storage] Could not list the current snapshot.', err);
-  }
-  // Last resort: broader listing in case the exact-prefix list is inconsistent.
-  try {
-    const { blobs } = await list({ prefix: 'matchday/secure/', limit: 1000 });
-    const match = (blobs || []).find((entry) => entry.pathname === CURRENT_SNAPSHOT_PATH) || null;
-    if (match) return match;
-  } catch (err) {
-    console.error('[storage] Could not list the secure snapshot folder.', err);
-  }
-  return null;
+  throw lastError || new Error('Snapshot download failed.');
 }
 
 function snapshotVersionOf(entry) {
-  return entry.etag || entry.pathname || CURRENT_SNAPSHOT_PATH;
+  return `${entry.pathname || CURRENT_SNAPSHOT_PATH}|${entry.etag || ''}`;
 }
 
 function writeDatabaseFile(buffer) {
@@ -311,38 +488,35 @@ function writeDatabaseFile(buffer) {
 
 async function downloadLatestSnapshot() {
   ensureDir();
-  // Prefer the fixed current snapshot: a direct metadata read is strongly
-  // consistent, unlike a listing that may not include the newest write yet.
-  let entry = await headCurrentSnapshot();
-  let legacy = false;
-  let fallback = false;
+  const entry = await findLatestSnapshot();
   if (!entry) {
-    // One more exact-prefix probe before considering legacy fallbacks.
-    entry = await listNewest(CURRENT_SNAPSHOT_PATH);
-  }
-  if (!entry) {
-    const newestLegacy = await listNewest(SNAPSHOT_PREFIX);
-    const newestPlain = newestLegacy ? null : await listNewest(LEGACY_PREFIX);
-    const candidate = newestLegacy || newestPlain;
-    // If the fixed snapshot was ever written, an older rolling/legacy blob is
-    // stale and restoring it would silently discard real tournaments.
-    // Fail closed so the caller retries instead of rolling back.
-    if (candidate) {
-      throw new Error('The current database snapshot could not be located, but older snapshots exist. Refusing to restore stale data.');
-    }
-    return false;
+    // Before the first encrypted write there may only be a legacy plaintext
+    // snapshot. Restore it once and replace it with an encrypted copy on the
+    // next write.
+    const newestPlain = await listNewest(LEGACY_PREFIX);
+    if (!newestPlain) return false;
+    const { data } = await fetchSnapshot(newestPlain);
+    writeDatabaseFile(data);
+    latestSnapshotVersion = snapshotVersionOf(newestPlain);
+    latestSnapshotPath = newestPlain.pathname;
+    usingFallbackSnapshot = true;
+    legacySnapshotRestored = true;
+    downloadedSnapshot = true;
+    console.warn('[storage] Restored a legacy plaintext snapshot. It will be replaced with an encrypted copy.');
+    return true;
   }
 
   const { data, encrypted } = await fetchSnapshot(entry);
   writeDatabaseFile(data);
   latestSnapshotVersion = snapshotVersionOf(entry);
-  usingFallbackSnapshot = fallback;
+  latestSnapshotPath = entry.pathname || CURRENT_SNAPSHOT_PATH;
+  usingFallbackSnapshot = !isImmutableSnapshot(entry);
   downloadedSnapshot = true;
-  if (fallback) console.warn('[storage] Restored a legacy snapshot. It will be folded into the fixed current snapshot.');
-  if (legacy || !encrypted) {
-    legacySnapshotRestored = true;
-    console.warn('[storage] Restored a legacy plaintext snapshot. It will be replaced with an encrypted copy.');
+  if (!encrypted) legacySnapshotRestored = true;
+  if (usingFallbackSnapshot) {
+    console.warn('[storage] Restored a legacy snapshot. It will be folded into a new immutable snapshot on the next write.');
   }
+  lastCurrentEtag = await currentEtag();
   return true;
 }
 
@@ -387,41 +561,46 @@ function ready() {
 /**
  * Re-read the newest snapshot. Called before every API request, and with
  * `force` under the cross-instance lock so a writer always applies its change
- * to the newest published copy instead of a stale local one.
+ * to the newest published snapshot instead of a stale local one.
+ *
+ * Reads check the mirror's metadata first (a cheap, strongly consistent `head`)
+ * and only list the folder when it changes, so normal traffic does not burn a
+ * list operation on every request. Writers always force a fresh listing.
  */
 async function refresh(options = {}) {
   if (!REMOTE || !realDb) return false;
-  let entry = await headCurrentSnapshot();
-  let fallback = false;
-  if (!entry) {
-    // Some list/head paths can be briefly inconsistent. Before falling back to
-    // a legacy snapshot, try listing the exact fixed pathname.
-    entry = await listNewest(CURRENT_SNAPSHOT_PATH);
-  }
-  if (!entry) {
-    // Before the first write after upgrading, the fixed snapshot does not exist
-    // yet; read the newest legacy snapshot and migrate it on the next write.
-    // Never fall back once the fixed snapshot has been established: an older
-    // db-* blob would silently roll the database back and lose newer writes.
-    if (latestSnapshotVersion && !usingFallbackSnapshot) {
-      throw new Error('The current database snapshot could not be found for a safe refresh.');
-    }
-    entry = await listNewest(SNAPSHOT_PREFIX);
-    fallback = Boolean(entry);
-  }
-  if (!entry) return false;
-  const version = snapshotVersionOf(entry);
-  // On Vercel, metadata/edge caches can be stale. Always re-download the fixed
-  // snapshot (cache-busted) so a warm instance never serves or writes against a
-  // rolled-back copy. We still avoid reopening SQLite when bytes are unchanged.
-  const force = options.force === true || REMOTE;
-  if (!force && version === latestSnapshotVersion) return false;
+  const force = options.force === true;
 
-  const { data } = await fetchSnapshot(entry, { bust: force });
+  if (!force) {
+    const etag = await currentEtag();
+    const unchanged = etag && lastCurrentEtag && etag === lastCurrentEtag;
+    const listIsFresh = lastListAt && (Date.now() - lastListAt) < 15000;
+    if (unchanged && listIsFresh) return false;
+  }
+
+  const entry = await findLatestSnapshot();
+  if (!entry) {
+    // Fail closed once a snapshot has been established: restoring a fresh seed
+    // or an older fallback would silently discard real data.
+    if (latestSnapshotVersion) {
+      throw new Error('The newest database snapshot could not be found for a safe refresh.');
+    }
+    return false;
+  }
+  const version = snapshotVersionOf(entry);
+  const fallback = !isImmutableSnapshot(entry);
+  if (!force && version === latestSnapshotVersion) {
+    lastCurrentEtag = await currentEtag();
+    return false;
+  }
+
+  const { data } = await fetchSnapshot(entry);
   const current = fs.existsSync(dbPath) ? fs.readFileSync(dbPath) : null;
   if (current && current.equals(data)) {
     latestSnapshotVersion = version;
+    latestSnapshotPath = entry.pathname || CURRENT_SNAPSHOT_PATH;
     usingFallbackSnapshot = fallback;
+    lastCurrentEtag = await currentEtag();
     return false;
   }
 
@@ -434,8 +613,10 @@ async function refresh(options = {}) {
   }
   openDatabase();
   latestSnapshotVersion = version;
+  latestSnapshotPath = entry.pathname || CURRENT_SNAPSHOT_PATH;
   usingFallbackSnapshot = fallback;
   downloadedSnapshot = true;
+  lastCurrentEtag = await currentEtag();
   console.log('[storage] Refreshed the local database from the newest snapshot.');
   return true;
 }
@@ -522,47 +703,90 @@ async function writeSnapshot() {
   }
   const buffer = fs.readFileSync(dbPath);
   const encrypted = encryptSnapshot(buffer);
-  const blob = await put(CURRENT_SNAPSHOT_PATH, encrypted, {
+
+  // Always write a brand-new, immutable pathname. New blobs are readable
+  // everywhere immediately, unlike an overwrite which can serve the previous
+  // version for up to a minute and previously caused lost updates.
+  const pathname = `${SNAPSHOT_PREFIX}${String(Date.now()).padStart(13, '0')}-${crypto.randomBytes(6).toString('hex')}.db.enc`;
+  const blob = await put(pathname, encrypted, {
     // The payload is encrypted, so a public blob URL only exposes ciphertext.
-    // A fixed pathname is replaced atomically, so readers never have to guess
-    // which of several snapshots is newest from an eventually-consistent list.
     access: 'public',
     addRandomSuffix: false,
-    allowOverwrite: true,
+    allowOverwrite: false,
     contentType: 'application/octet-stream',
-    cacheControlMaxAge: 0
+    cacheControlMaxAge: 60
   });
   latestSnapshotVersion = snapshotVersionOf(blob);
+  latestSnapshotPath = blob.pathname || pathname;
   usingFallbackSnapshot = false;
+  snapshotWriteCount += 1;
 
+  // Mirror the newest bytes to the legacy fixed path as a best-effort fallback
+  // for an older deployment or an emergency rollback. New readers never trust
+  // it once an immutable snapshot exists, so its propagation lag is harmless.
   try {
-    const { blobs } = await list({ prefix: SNAPSHOT_PREFIX, limit: 1000 });
-    const old = sortNewestFirst(blobs || []).slice(KEEP_SNAPSHOTS);
-    await Promise.all(old.map((entry) => del(entry.url).catch((err) => {
-      console.error('[storage] Could not delete an old snapshot.', err);
-    })));
+    const mirror = await put(CURRENT_SNAPSHOT_PATH, encrypted, {
+      access: 'public',
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      contentType: 'application/octet-stream',
+      cacheControlMaxAge: 60
+    });
+    lastCurrentEtag = mirror.etag || await currentEtag();
   } catch (err) {
-    console.error('[storage] Could not prune old snapshots.', err);
+    lastCurrentEtag = null;
+    console.error('[storage] Could not update the legacy mirror snapshot.', err);
   }
 
-  // Remove every legacy plaintext snapshot now that an encrypted copy exists.
-  let legacyRemaining = false;
-  try {
-    const { blobs } = await list({ prefix: LEGACY_PREFIX, limit: 1000 });
-    const results = await Promise.all((blobs || []).map((entry) => del(entry.url)
-      .then(() => true)
-      .catch((err) => {
-        console.error('[storage] Could not delete a legacy plaintext snapshot.', err);
-        return false;
+  // Keep a few recent snapshots for recovery. Pruning runs on every other save
+  // (and on each instance's first save) so routine traffic does not spend an
+  // extra list+delete on every request.
+  if (snapshotWriteCount === 1 || snapshotWriteCount % 2 === 0) {
+    try {
+      const { blobs } = await list({ prefix: SNAPSHOT_PREFIX, limit: 1000 });
+      const old = sortNewestFirst((blobs || []).filter(isImmutableSnapshot)).slice(KEEP_SNAPSHOTS);
+      await Promise.all(old.map((entry) => del(entry.url).catch((err) => {
+        console.error('[storage] Could not delete an old snapshot.', err);
       })));
-    legacyRemaining = results.some((ok) => !ok);
-  } catch (err) {
-    legacyRemaining = true;
-    console.error('[storage] Could not list legacy snapshots.', err);
+    } catch (err) {
+      console.error('[storage] Could not prune old snapshots.', err);
+    }
   }
-  // Keep the migration flag until no plaintext copy remains, so a failed
-  // deletion is retried on the next boot instead of silently left in place.
-  if (!legacyRemaining) legacySnapshotRestored = false;
+
+  // Legacy rolling/plaintext snapshots only need cleaning once per instance;
+  // doing it on every save would burn the limited advanced-operation quota.
+  if (!legacyPruneDone) {
+    legacyPruneDone = true;
+    try {
+      const { blobs } = await list({ prefix: LEGACY_ROLLING_PREFIX, limit: 1000 });
+      await Promise.all((blobs || []).filter((entry) => entry.pathname !== CURRENT_SNAPSHOT_PATH)
+        .map((entry) => del(entry.url).catch((err) => {
+          console.error('[storage] Could not delete an old rolling snapshot.', err);
+        })));
+    } catch (err) {
+      console.error('[storage] Could not list rolling snapshots.', err);
+    }
+
+    // Remove every legacy plaintext snapshot now that an encrypted copy exists.
+    let legacyRemaining = false;
+    try {
+      const { blobs } = await list({ prefix: LEGACY_PREFIX, limit: 1000 });
+      const results = await Promise.all((blobs || []).map((entry) => del(entry.url)
+        .then(() => true)
+        .catch((err) => {
+          console.error('[storage] Could not delete a legacy plaintext snapshot.', err);
+          return false;
+        })));
+      legacyRemaining = results.some((ok) => !ok);
+    } catch (err) {
+      legacyRemaining = true;
+      console.error('[storage] Could not list legacy snapshots.', err);
+    }
+    // Keep the migration flag until no plaintext copy remains, so a failed
+    // deletion is retried by the next instance instead of silently left in place.
+    if (!legacyRemaining) legacySnapshotRestored = false;
+    else legacyPruneDone = false;
+  }
 }
 
 let pendingPersist = Promise.resolve();
@@ -577,10 +801,13 @@ function storageInfo() {
   // Never expose the snapshot URL: it points at an encrypted blob.
   return {
     mode: REMOTE ? 'vercel-blob' : 'sqlite-file',
-    durable: REMOTE,
     path: REMOTE ? 'Encrypted Vercel Blob snapshot' : dbPath,
+    durable: REMOTE,
     encrypted: REMOTE,
     serializedWrites: REMOTE,
+    immutableSnapshots: REMOTE,
+    cacheBustedReads: REMOTE,
+    latestSnapshot: latestSnapshotPath || null,
     legacySnapshot: legacySnapshotRestored,
     migrationNeeded: usingFallbackSnapshot,
     hasSnapshot: Boolean(latestSnapshotVersion || downloadedSnapshot),
@@ -614,4 +841,5 @@ module.exports = {
   decryptSnapshot,
   REMOTE
 };
+
 

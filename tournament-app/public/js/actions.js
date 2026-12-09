@@ -14,6 +14,23 @@ function applyHostView(payload, options = {}) {
   if (options.message) toast(options.message, 'success');
 }
 
+
+async function seasonAdminApi(path, options) {
+  const host = state.hostCode || localStorage.getItem(LS.host) || '';
+  if (!host) throw new Error('Open a host dashboard first (host code is required for Season 01 admin actions).');
+  return api(path, Object.assign({}, options, { headers: Object.assign({ 'x-host-code': host }, (options && options.headers) || {}) }));
+}
+
+async function seasonSetAppStatus(id, status) {
+  try {
+    await seasonAdminApi(`/season/admin/applications/${encodeURIComponent(id)}/status`, { method: 'POST', body: { status } });
+    toast('Application updated: ' + status.replace(/_/g, ' '), 'success');
+    await renderHostSeasonAdmin();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
 function inviteText() {
   const view = state.host;
   if (!view) return '';
@@ -359,6 +376,90 @@ async function runAction(action, el) {
       toast('You left the team view.', 'info');
       break;
 
+    case 'season-captain-logout': {
+      const token = localStorage.getItem('matchday.seasonCaptainToken') || '';
+      localStorage.removeItem('matchday.seasonCaptainToken');
+      try { await api('/season/captain/logout', { method: 'POST', headers: { 'x-captain-session': token } }); } catch {}
+      renderSeasonCaptainLogin('Signed out.');
+      toast('Signed out.', 'info');
+      break;
+    }
+    case 'season-add-player': {
+      const rows = document.getElementById('season-squad-rows');
+      if (!rows) break;
+      const i = rows.querySelectorAll('[data-squad-row]').length;
+      rows.insertAdjacentHTML('beforeend', captainSquadRow({ fullName:'', grade:'8', section:'', position:'', jerseyNumber:'', isCaptain:false }, i));
+      break;
+    }
+    case 'season-remove-player': {
+      const row = el.closest('[data-squad-row]');
+      if (row) row.remove();
+      break;
+    }
+    case 'season-admin-refresh': {
+      await renderHostSeasonAdmin();
+      break;
+    }
+
+    case 'season-app-approve':
+      await seasonSetAppStatus(el.dataset.id, 'approved');
+      break;
+    case 'season-app-waitlist':
+      await seasonSetAppStatus(el.dataset.id, 'waitlist');
+      break;
+    case 'season-app-reject':
+      await seasonSetAppStatus(el.dataset.id, 'rejected');
+      break;
+    case 'season-app-correct':
+      await seasonSetAppStatus(el.dataset.id, 'needs_correction');
+      break;
+    case 'season-app-issue-code': {
+      try {
+        const res = await seasonAdminApi(`/season/admin/applications/${encodeURIComponent(el.dataset.id)}/issue-code`, { method: 'POST' });
+        openModal({
+          title: 'Captain access code issued',
+          subtitle: res.issued.teamName,
+          size: 'narrow',
+          body: `<p class="muted" style="margin-bottom:14px">Send this code privately to the approved captain. It expires ${esc(fmtDate(res.issued.expiresAt))} and only the hash is stored.</p>
+            <div class="code-row"><div><div class="code-label">Reference</div><span class="code">${esc(res.issued.reference)}</span></div></div>
+            <div class="code-row" style="margin-top:10px"><div><div class="code-label">Access code</div><span class="code">${esc(res.issued.code)}</span></div></div>
+            <p class="form-note" style="margin-top:14px">The code will not be shown again after you close this dialog.</p>`,
+          footer: `<button class="btn btn-primary" type="button" data-close-modal>Done</button>`
+        });
+        await renderHostSeasonAdmin();
+      } catch (err) { toast(err.message, 'error'); }
+      break;
+    }
+    case 'season-app-revoke-code': {
+      const ok = await confirmDialog({ title: 'Revoke captain code?', message: 'The captain will be signed out and their current code will stop working.', confirmLabel: 'Revoke code', tone: 'danger' });
+      if (!ok) break;
+      try {
+        await seasonAdminApi(`/season/admin/applications/${encodeURIComponent(el.dataset.id)}/revoke-code`, { method: 'POST' });
+        toast('Captain code revoked', 'success');
+        await renderHostSeasonAdmin();
+      } catch (err) { toast(err.message, 'error'); }
+      break;
+    }
+    case 'season-squad-lock': {
+      const locked = el.dataset.locked !== '1';
+      try {
+        await seasonAdminApi(`/season/admin/applications/${encodeURIComponent(el.dataset.id)}/squad-lock`, { method: 'POST', body: { locked } });
+        toast(locked ? 'Squad locked' : 'Squad unlocked', 'success');
+        await renderHostSeasonAdmin();
+      } catch (err) { toast(err.message, 'error'); }
+      break;
+    }
+    case 'season-app-payment': {
+      const select = document.querySelector(`[data-payment-for="${el.dataset.id}"]`);
+      const paymentStatus = select ? select.value : '';
+      try {
+        await seasonAdminApi(`/season/admin/applications/${encodeURIComponent(el.dataset.id)}/payment`, { method: 'POST', body: { paymentStatus, note: '' } });
+        toast('Payment status updated', 'success');
+        await renderHostSeasonAdmin();
+      } catch (err) { toast(err.message, 'error'); }
+      break;
+    }
+
     default:
       break;
   }
@@ -619,6 +720,7 @@ async function handleForm(form) {
             pointsWin: Number(get('pointsWin')),
             pointsDraw: Number(get('pointsDraw')),
             pointsLoss: Number(get('pointsLoss')),
+            tiebreakOrder: get('tiebreakOrder') || 'goal_diff,goals_for,name',
             matchMinutes: Number(get('matchMinutes')),
             restMinutes: Number(get('restMinutes'))
           }
@@ -663,6 +765,116 @@ async function handleForm(form) {
         const ok = await loadTeam();
         if (ok) renderTeamDashboard();
         toast('Squad saved', 'success');
+        break;
+      }
+
+      case 'season-apply': {
+        resetBusy = setFormBusy(form, true);
+        const body = {
+          fullName: get('fullName'),
+          grade: get('grade'),
+          section: get('section'),
+          phone: get('phone'),
+          email: get('email'),
+          teamName: get('teamName'),
+          preferredRole: get('preferredRole'),
+          guardianName: get('guardianName'),
+          guardianPhone: get('guardianPhone'),
+          experience: get('experience'),
+          notes: get('notes'),
+          eligibilityConfirmed: form.querySelector('[name="eligibilityConfirmed"]').checked,
+          guardianConfirmed: form.querySelector('[name="guardianConfirmed"]').checked
+        };
+        const res = await api('/season/apply', { method: 'POST', body });
+        openModal({
+          title: 'Application submitted',
+          subtitle: 'Matchday Cup — Season 01',
+          size: 'narrow',
+          body: '<p class="muted" style="margin-bottom:14px">Your captain application was received. Save your reference for follow-up.</p>' +
+            '<div class="code-row"><div><div class="code-label">Application reference</div><span class="code">' + esc(res.application.reference) + '</span></div></div>' +
+            '<p class="form-note" style="margin-top:14px">Status: pending review. If approved, the organizer will give you a private captain access code. No payment was collected.</p>',
+          footer: '<a class="btn btn-primary" href="#/season/season-01" data-close-modal>Back to Season 01</a>'
+        });
+        form.reset();
+        break;
+      }
+
+      case 'season-captain-login': {
+        resetBusy = setFormBusy(form, true);
+        const res = await api('/season/captain/login', { method: 'POST', body: { reference: get('reference'), code: get('code') } });
+        localStorage.setItem('matchday.seasonCaptainToken', res.token);
+        toast('Signed in', 'success');
+        await renderSeasonCaptain();
+        break;
+      }
+
+      case 'season-save-squad': {
+        const token = localStorage.getItem('matchday.seasonCaptainToken') || '';
+        if (!token) throw new Error('Please sign in again.');
+        resetBusy = setFormBusy(form, true);
+        const rows = Array.from(form.querySelectorAll('[data-squad-row]'));
+        const players = rows.map((row, i) => {
+          const q = (name) => { const el = row.querySelector('[name="' + name + '_' + i + '"]'); return el ? String(el.value || '').trim() : ''; };
+          const cap = form.querySelector('[name="p_captain"]:checked');
+          return {
+            fullName: q('p_name'),
+            grade: q('p_grade'),
+            section: q('p_section'),
+            position: q('p_pos'),
+            jerseyNumber: q('p_jersey') === '' ? null : Number(q('p_jersey')),
+            isCaptain: cap ? Number(cap.value) === i : i === 0
+          };
+        }).filter(p => p.fullName);
+        await api('/season/captain/squad', { method: 'PUT', headers: { 'x-captain-session': token }, body: { players } });
+        toast('Squad saved', 'success');
+        await renderSeasonCaptain();
+        break;
+      }
+
+      case 'season-admin-settings': {
+        resetBusy = setFormBusy(form, true);
+        const body = {
+          status: get('status'),
+          published: form.querySelector('[name="published"]').checked,
+          applicationsOpen: form.querySelector('[name="applicationsOpen"]').checked,
+          captainPortalEnabled: form.querySelector('[name="captainPortalEnabled"]').checked,
+          paymentsEnabled: form.querySelector('[name="paymentsEnabled"]').checked,
+          showSponsors: form.querySelector('[name="showSponsors"]').checked,
+          showAds: form.querySelector('[name="showAds"]').checked,
+          teamLimit: Number(get('teamLimit') || 16),
+          minPlayers: Number(get('minPlayers') || 7),
+          maxPlayers: Number(get('maxPlayers') || 9),
+          applicationFeeAmount: get('applicationFeeAmount'),
+          linkedPublicCode: get('linkedPublicCode'),
+          registrationWindowStart: get('registrationWindowStart'),
+          registrationWindowEnd: get('registrationWindowEnd'),
+          seasonStartDate: get('seasonStartDate'),
+          formatSummary: get('formatSummary'),
+          prizeTitle: get('prizeTitle'),
+          prizeAmount: get('prizeAmount'),
+          prizeNotes: get('prizeNotes'),
+          prizeConfirmed: form.querySelector('[name="prizeConfirmed"]').checked,
+          rulesText: get('rulesText'),
+          eligibilityText: get('eligibilityText'),
+          scheduleNotes: get('scheduleNotes'),
+          invitation: {
+            enabled: form.querySelector('[name="invitationEnabled"]').checked,
+            headline: get('invitationHeadline'),
+            tagline: get('invitationTagline'),
+            note: get('invitationNote')
+          }
+        };
+        await seasonAdminApi('/season/admin/settings', { method: 'PATCH', body });
+        toast('Season settings saved', 'success');
+        await renderHostSeasonAdmin();
+        break;
+      }
+
+      case 'season-admin-announce': {
+        resetBusy = setFormBusy(form, true);
+        await seasonAdminApi('/season/admin/announcement', { method: 'POST', body: { title: get('title'), body: get('body'), audience: get('audience') } });
+        toast('Announcement posted', 'success');
+        await renderHostSeasonAdmin();
         break;
       }
 

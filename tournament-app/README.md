@@ -111,16 +111,59 @@ Host (send `x-host-code`):
 
 - Host codes, team codes and captain phone numbers are never included in public responses. The host's action log is host-only as well.
 - New host, team and public codes use six random characters; older four-character codes keep working. Host codes can be rotated from Settings.
-- Every kickoff is checked for venue clashes and the tournament's minimum rest. Match length and rest are configurable in Settings and are used by auto-scheduling.
+- Every kickoff is checked for venue clashes and the tournament's minimum rest. Match length and rest are configurable in Settings and are used by auto-scheduling. Group ties are broken by a configurable order (goal difference first, goals scored first, or most wins first) after points.
 - Destructive actions (redrawing groups, regenerating fixtures or the bracket, resetting the bracket, overwriting a result, deleting a finished match) need an explicit confirmation, and the server rejects them without the acknowledgement flag.
 - A team that appears in a knockout match or in a finished/live match cannot be deleted; unplayed group fixtures are removed with it.
 - Locally the database uses WAL mode and foreign keys. On Vercel it uses a single-file journal and saves an **AES-256-GCM encrypted** snapshot to Vercel Blob after each write. Use the **Download backup** action in Settings for a JSON snapshot.
 - Failed host/team/public code attempts are rate-limited per IP, alongside a general API limit.
 - Kickoff times are stored as UTC and displayed in the viewer's local timezone, so a captain in another city sees the correct local kickoff. Schedule matches from the timezone where the tournament is being played.
-- On Vercel, writes are serialised with a Blob lock and each writer refreshes the newest snapshot before applying its change. The current snapshot is selected by a cache-busted pointer to an immutable encrypted blob, so stale CDN/list results cannot resurrect old data. See `DEPLOYMENT.md` for the remaining trade-offs and the migration path to a transactional database.
+- On Vercel, writes are serialised with a Blob lock and each writer refreshes the newest snapshot before applying its change. Snapshots are stored AES-256-GCM encrypted at unique, immutable paths (`matchday/secure/snap-*.db.enc`) because overwriting a blob can serve the previous version for up to a minute; the newest three are kept and the legacy fixed path is only mirrored for rollback. See `DEPLOYMENT.md` for the remaining trade-offs and the migration path to a transactional database.
+
+## Matchday Cup — Season 01
+
+Season 01 is built into the same app as an additive, non-destructive layer. It does not change the existing tournaments, demo data or host/captain flows.
+
+- **Public portal** — `#/season/season-01` shows only published information: status, eligibility, rules, format, prize (champions only), announcements and a link to the linked tournament's fixtures.
+- **Captain application** — `#/season/season-01/apply`. IISJ Grade 8/9, Indian, born 2009+, guardian consent, duplicate protection by team/phone, no payment collected.
+- **Captain portal** — `#/season/season-01/captain`. Approved captains sign in with their reference (`S01-XXXX-XXXX`) and a private access code (`CAP-XXXX-XXXX`). Codes are stored as SHA-256 hashes, expire after 30 days, can be revoked, and sessions are team-scoped and expire after 14 days.
+- **Squad rules** — 7–9 players including the captain, Grade 8/9 only, unique jersey numbers, editable until an admin locks the squad. Player data is never public and no player accounts are created.
+- **Admin tab** — open the Season 01 tab inside a host dashboard. Admin actions are server-enforced and require a valid host session (`x-host-code`).
+- **Homepage invitation** — the landing page opens with a cinematic Season 01 takeover under the hero. It uses the supplied Season 01 logo, trophy, key-art and stadium artwork, reflects the live season status and registration availability, and can be reworded or switched off from the admin tab without a code change.
+
+### Season 01 admin — the 12 core tasks
+
+1. **Open the admin tab** — sign in to a host dashboard, then choose **Season 01** in the left navigation.
+2. **Publish the portal** — under Season controls set status to `open` and tick **Season published**.
+3. **Open applications** — tick **Applications open** and save. The public Apply buttons appear automatically.
+4. **Review applications** — the Applications list shows captain, grade, section, guardian and status. Use **Export CSV** for a spreadsheet.
+5. **Approve or waitlist captains** - use **Approve**, **Waitlist**, **Reject** or **Needs correction**. Approval is blocked at the team limit (16 by default); move extra captains to the waitlist.
+6. **Issue a captain access code** — after approval, press **Issue captain code** and send the shown reference + code privately to the captain. It is displayed once; only its hash is stored.
+7. **Revoke or reset access** — press **Revoke code** to invalidate the code and sign the captain out; issue a new code afterwards.
+8. **Lock squads before kickoff** — after checking a squad, press **Lock squad**. Captains can no longer edit it until you unlock it.
+9. **Track payments manually** — set the payment dropdown to `not_required`, `pending_confirmation`, `confirmed`, `waived` or `rejected`. No gateway, card or bank data is collected.
+10. **Edit tournament information and the homepage invitation** — update prize, rules, eligibility, registration window, season start, schedule notes and format. The **Homepage invitation** panel controls the cinematic landing-page section: show/hide it, edit the headline, tagline and provisional note. Save; the public page and the homepage both reflect published values and live status. Registrations stay closed until you tick **Applications open**.
+11. **Link the tournament and publish announcements** — enter the public code of the existing tournament (for example `CUP-XXXX`) to show fixtures/results; post **Public**, **Captains only** or **Both** announcements.
+12. **Monitor and export** — the Analytics panel shows aggregate counts only (teams, pending, waitlist, players, submitted/locked squads). Use **Export CSV** for applications. Ads stay off by default and are contextual only.
+
+### Season 01 API
+
+- `GET /api/season` — public season view.
+- `POST /api/season/apply` — captain application (rate-limited).
+- `GET /api/season/admin` — admin view (host code required).
+- `PATCH /api/season/admin/settings` — season controls/info/prize/link (`x-host-code`).
+- `POST /api/season/admin/applications/:id/status` — `approved`, `waitlist`, `rejected`, `needs_correction`, etc.
+- `POST /api/season/admin/applications/:id/issue-code` — issue a captain code (returned once).
+- `POST /api/season/admin/applications/:id/revoke-code` — revoke code/session.
+- `POST /api/season/admin/applications/:id/squad-lock` — lock/unlock a squad.
+- `POST /api/season/admin/applications/:id/payment` — set payment status.
+- `POST /api/season/admin/announcement`, `DELETE /api/season/admin/announcement/:id`.
+- `GET /api/season/admin/analytics`, `GET /api/season/admin/export` (CSV).
+- `POST /api/season/captain/login`, `GET /api/season/captain/me`, `PUT /api/season/captain/squad`, `POST /api/season/captain/logout` (`x-captain-session`).
 
 ## Credits
 
 Designed and developed by **Muhammed Sheez** · Instagram [@mohd_sheezz](https://www.instagram.com/mohd_sheezz/)
+
+Official Matchday Instagram: [@matchday_game](https://www.instagram.com/matchday_game/)
 
 © 2026 Muhammed Sheez. All rights reserved.

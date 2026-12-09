@@ -725,21 +725,23 @@ select {
 
 
 .hero-slogan {
-  margin: -6px 0 18px;
-  font-size: 1rem;
+  margin: -8px 0 18px;
+  font-size: 1.02rem;
   font-weight: 700;
-  letter-spacing: .01em;
-  color: var(--ink-700);
+  letter-spacing: .005em;
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 .hero-slogan::before {
   content: '';
   display: inline-block;
-  width: 18px;
+  width: 22px;
   height: 2px;
-  background: var(--brand);
-  vertical-align: middle;
-  margin-right: 10px;
+  background: var(--accent);
   border-radius: 2px;
+  flex: 0 0 auto;
 }
 .hero-actions {
   display: flex;
@@ -3215,6 +3217,18 @@ tr.is-me td:first-child {
 }
 
 @media (max-width: 980px) {
+  .nav-links {
+    display: none;
+  }
+
+  .nav-more {
+    display: block;
+  }
+
+  .nav-actions .btn-ghost {
+    display: none;
+  }
+
   .dash {
     grid-template-columns: 1fr;
   }
@@ -3545,5 +3559,650 @@ tr.is-me td:first-child {
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* ==========================================================================
+   Matchday Cup — Season 01
+   ========================================================================== */
+.season-portal-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px;
+}
+.season-portal-card { display: flex; flex-direction: column; }
+.check-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.check-list li { position: relative; padding-left: 24px; line-height: 1.5; }
+.check-list li::before {
+  content: '';
+  position: absolute; left: 4px; top: 7px; width: 9px; height: 5px;
+  border-left: 2px solid var(--accent); border-bottom: 2px solid var(--accent);
+  transform: rotate(-45deg);
+}
+.check-list.compact { gap: 6px; font-size: .9rem; }
+.prize-card {
+  border-radius: 14px; padding: 20px;
+  background: linear-gradient(135deg, rgba(37,99,235,.08), rgba(37,99,235,.02));
+  border: 1px solid rgba(37,99,235,.18);
+}
+.prize-amount { font-size: 2rem; font-weight: 800; letter-spacing: -.02em; margin-top: 4px; }
+.announcement {
+  padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line, #e5e7eb);
+  background: var(--surface, #fff); margin-bottom: 10px;
+}
+.announcement:last-child { margin-bottom: 0; }
+.notice-box {
+  padding: 12px 14px; border-radius: 12px; line-height: 1.6;
+  background: rgba(37,99,235,.06); border: 1px solid rgba(37,99,235,.16);
+}
+.form-stack { display: flex; flex-direction: column; gap: 12px; }
+.check-row {
+  display: flex; align-items: flex-start; gap: 10px; line-height: 1.5;
+  font-size: .92rem; cursor: pointer;
+}
+.check-row input { margin-top: 3px; flex: 0 0 auto; }
+.admin-app-list { display: grid; gap: 12px; }
+.admin-app-card {
+  border: 1px solid var(--line, #e5e7eb); border-radius: 14px; padding: 14px 16px;
+  background: var(--surface, #fff);
+}
+.admin-app-card .btn-sm { padding: 5px 10px; }
+.input-inline {
+  padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line, #d1d5db);
+  background: #fff; font: inherit; font-size: .85rem;
+}
+.squad-editor { overflow-x: auto; }
+.squad-editor-head,
+.squad-editor-row {
+  display: grid;
+  grid-template-columns: 1.6fr .6fr .7fr 1fr .5fr .7fr .4fr;
+  gap: 8px; align-items: center; min-width: 620px;
+}
+.squad-editor-head {
+  font-size: .72rem; text-transform: uppercase; letter-spacing: .04em;
+  color: var(--muted-2, #6b7280); padding: 0 2px 8px;
+}
+.squad-editor-row { padding: 6px 0; border-top: 1px solid var(--line, #eef0f3); }
+.squad-editor-row input,
+.squad-editor-row select {
+  width: 100%; padding: 8px 9px; border-radius: 8px;
+  border: 1px solid var(--line, #d1d5db); background: #fff; font: inherit; font-size: .88rem;
+}
+.squad-editor-row input[type="radio"] { width: auto; }
+.squad-editor-row .btn-icon { justify-self: center; }
+
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
+.stat-tile { border: 1px solid var(--line, #e5e7eb); border-radius: 12px; padding: 12px 14px; background: var(--surface, #fff); }
+.stat-value { font-size: 1.5rem; font-weight: 800; letter-spacing: -.02em; margin-top: 2px; }
+.fixture-row { border: 1px solid var(--line, #eef0f3); border-radius: 10px; padding: 9px 12px; }
+.ad-slot { border-style: dashed; opacity: .85; }
+
+/* ==========================================================================
+   Matchday Cup — Season 01 cinematic homepage invitation
+   A full-bleed takeover that sits directly under the hero. It upgrades itself
+   from the public season API and honours reduced-motion preferences.
+   ========================================================================== */
+.season-takeover {
+  --s1-lime: #c9f75e;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  margin: clamp(18px, 3.4vw, 40px) 0 clamp(46px, 6vw, 86px);
+  border-top: 1px solid rgba(201, 247, 94, 0.16);
+  border-bottom: 1px solid rgba(201, 247, 94, 0.16);
+  background: #040806;
+  color: #f1fbf2;
+  scroll-margin-top: 84px;
+}
+
+.season-takeover::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgba(201, 247, 94, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(201, 247, 94, 0.045) 1px, transparent 1px);
+  background-size: 64px 64px;
+  -webkit-mask-image: radial-gradient(82% 82% at 62% 38%, #000 0%, transparent 76%);
+  mask-image: radial-gradient(82% 82% at 62% 38%, #000 0%, transparent 76%);
+  opacity: 0.55;
+}
+
+.season-takeover-bg {
+  position: absolute;
+  inset: -6%;
+  z-index: 0;
+  width: 112%;
+  height: 112%;
+  object-fit: cover;
+  object-position: 62% 42%;
+  filter: blur(3px) saturate(1.05) brightness(0.55);
+  opacity: 0.6;
+  transform:
+    scale(1.06)
+    translate3d(calc(var(--season-px, 0) * -12px), calc(var(--season-py, 0) * -10px), 0);
+  transition: transform 0.7s cubic-bezier(0.22, 0.61, 0.36, 1);
+  will-change: transform;
+}
+
+.season-takeover-shade {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    linear-gradient(90deg, rgba(4, 8, 6, 0.97) 0%, rgba(4, 8, 6, 0.9) 32%, rgba(4, 8, 6, 0.46) 62%, rgba(4, 8, 6, 0.74) 100%),
+    linear-gradient(180deg, rgba(4, 8, 6, 0.55) 0%, transparent 22%, transparent 60%, rgba(4, 8, 6, 0.96) 100%);
+}
+
+.season-takeover-glow {
+  position: absolute;
+  z-index: 1;
+  top: -20%;
+  right: -8%;
+  width: min(58vw, 720px);
+  aspect-ratio: 1;
+  pointer-events: none;
+  background: radial-gradient(circle, rgba(201, 247, 94, 0.22), rgba(201, 247, 94, 0.06) 45%, transparent 70%);
+  filter: blur(10px);
+  animation: season-breathe 11s ease-in-out infinite alternate;
+}
+
+.season-takeover-inner {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: clamp(26px, 4vw, 58px);
+  align-items: center;
+  width: min(1180px, 100%);
+  margin: 0 auto;
+  padding: clamp(40px, 6vw, 78px) clamp(22px, 5vw, 56px) clamp(44px, 6vw, 76px);
+}
+
+.season-takeover-copy { min-width: 0; }
+
+.season-brand {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.season-logo {
+  flex: 0 0 auto;
+  width: clamp(52px, 6vw, 74px);
+  height: clamp(52px, 6vw, 74px);
+  border-radius: 50%;
+  object-fit: contain;
+  padding: 2px;
+  background: #07110a;
+  box-shadow:
+    0 0 0 1px rgba(201, 247, 94, 0.35),
+    0 0 34px -4px rgba(201, 247, 94, 0.5),
+    inset 0 0 20px rgba(0, 0, 0, 0.5);
+}
+
+.season-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border: 1px solid rgba(214, 255, 225, 0.16);
+  border-radius: 999px;
+  background: rgba(8, 18, 12, 0.55);
+  backdrop-filter: blur(6px);
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: #cfe2d4;
+}
+
+.season-status .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--s1-lime);
+  box-shadow: 0 0 10px var(--s1-lime);
+}
+
+.season-status.is-soon .dot {
+  background: #ffc857;
+  box-shadow: 0 0 10px #ffc857;
+}
+
+.season-status.is-closed .dot {
+  background: #8da698;
+  box-shadow: none;
+}
+
+.season-status.is-open .dot {
+  animation: season-pulse 2.4s ease-in-out infinite;
+}
+
+.season-kicker {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: clamp(20px, 3vw, 30px) 0 8px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--s1-lime);
+}
+
+.season-kicker .dot {
+  width: 20px;
+  height: 1px;
+  background: currentColor;
+  box-shadow: 0 0 8px rgba(201, 247, 94, 0.7);
+}
+
+.season-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(2.6rem, 6.4vw, 5.1rem);
+  font-weight: 800;
+  line-height: 0.94;
+  letter-spacing: -0.055em;
+}
+
+.season-title-line { display: block; }
+
+.season-title-accent {
+  background: linear-gradient(96deg, #f4ffe2 0%, var(--s1-lime) 42%, #7fdc9b 78%, #f4ffe2 100%);
+  background-size: 180% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 8px 30px rgba(201, 247, 94, 0.22));
+  animation: season-shimmer 9s ease-in-out infinite alternate;
+}
+
+.season-tagline {
+  max-width: 46ch;
+  margin: 18px 0 0;
+  color: #b9ccbe;
+  font-size: clamp(0.98rem, 1.3vw, 1.08rem);
+  line-height: 1.65;
+}
+
+.season-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0;
+  margin: 24px 0 4px;
+  padding: 0;
+  list-style: none;
+}
+
+.season-facts li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 clamp(14px, 2vw, 26px);
+  border-left: 1px solid rgba(214, 255, 225, 0.14);
+}
+
+.season-facts li:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+
+.season-facts strong {
+  font-family: var(--font-display);
+  font-size: clamp(1.3rem, 2.1vw, 1.7rem);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: #f4fff5;
+}
+
+.season-facts span {
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #8da698;
+}
+
+.season-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 14px;
+  margin-top: 28px;
+}
+
+.season-cta {
+  padding: 14px 24px;
+  font-size: 0.9rem;
+}
+
+.season-cta.is-closed {
+  border-color: rgba(214, 255, 225, 0.18);
+  background: transparent;
+  color: #a9bdaf;
+  box-shadow: none;
+}
+
+.season-explore {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 4px;
+  border-bottom: 1px solid rgba(201, 247, 94, 0.3);
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: #d7e9da;
+  transition: color 0.22s ease, border-color 0.22s ease;
+}
+
+.season-explore span { transition: transform 0.22s ease; }
+
+.season-explore:hover {
+  color: var(--s1-lime);
+  border-color: var(--s1-lime);
+}
+
+.season-explore:hover span { transform: translateX(4px); }
+
+.season-provisional {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 46ch;
+  margin: 22px 0 0;
+  font-size: 0.74rem;
+  line-height: 1.5;
+  color: #7f9687;
+}
+
+.season-provisional::before {
+  content: '';
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: rgba(255, 200, 87, 0.85);
+  box-shadow: 0 0 8px rgba(255, 200, 87, 0.5);
+}
+
+.season-takeover-art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: clamp(360px, 38vw, 500px);
+  transform:
+    translate3d(calc(var(--season-px, 0) * 14px), calc(var(--season-py, 0) * 10px), 0);
+  transition: transform 0.7s cubic-bezier(0.22, 0.61, 0.36, 1);
+  will-change: transform;
+}
+
+.season-art-frame {
+  position: relative;
+  width: clamp(220px, 24vw, 318px);
+  aspect-ratio: 3 / 4;
+  border: 1px solid rgba(214, 255, 225, 0.22);
+  border-radius: 20px;
+  overflow: hidden;
+  rotate: -5deg;
+  box-shadow:
+    0 40px 80px -30px #000,
+    0 0 0 6px rgba(201, 247, 94, 0.05),
+    0 0 60px -18px rgba(201, 247, 94, 0.35);
+}
+
+.season-art-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.season-art-frame::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.18), transparent 34%, transparent 66%, rgba(4, 8, 6, 0.55));
+}
+
+.season-art-sheen {
+  position: absolute;
+  inset: -40% -70%;
+  pointer-events: none;
+  background: linear-gradient(100deg, transparent 38%, rgba(255, 255, 255, 0.26) 48%, transparent 58%);
+  rotate: 8deg;
+  animation: season-sheen 7s ease-in-out infinite;
+}
+
+.season-trophy {
+  position: absolute;
+  right: clamp(-10px, 1vw, 18px);
+  bottom: clamp(-18px, -1vw, 4px);
+  width: clamp(120px, 14vw, 190px);
+  aspect-ratio: 1;
+  object-fit: contain;
+  border-radius: 50%;
+  pointer-events: none;
+  filter: drop-shadow(0 26px 40px rgba(0, 0, 0, 0.65));
+  -webkit-mask-image: radial-gradient(circle at 50% 48%, #000 52%, transparent 74%);
+  mask-image: radial-gradient(circle at 50% 48%, #000 52%, transparent 74%);
+  animation: season-float 8s ease-in-out infinite;
+}
+
+.season-orbit {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.season-orbit-a {
+  width: min(112%, 430px);
+  aspect-ratio: 1;
+  border: 1px dashed rgba(201, 247, 94, 0.18);
+  opacity: 0.45;
+  animation: season-spin 44s linear infinite;
+}
+
+.season-orbit-b {
+  width: min(88%, 330px);
+  aspect-ratio: 1;
+  border: 1px solid rgba(214, 255, 225, 0.1);
+}
+
+.season-new-strip {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  width: min(1180px, 100%);
+  margin: 0 auto;
+  padding: 16px clamp(22px, 5vw, 56px) 20px;
+  border-top: 1px solid rgba(214, 255, 225, 0.12);
+}
+
+.season-new-label {
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--s1-lime);
+}
+
+.season-new-strip ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.season-new-strip li {
+  padding: 5px 11px;
+  border: 1px solid rgba(214, 255, 225, 0.12);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 0.72rem;
+  color: #b9ccbe;
+}
+
+/* Staggered, cinematic entrance ---------------------------------------- */
+.season-takeover .season-brand,
+.season-takeover .season-kicker,
+.season-takeover .season-title-line,
+.season-takeover .season-tagline,
+.season-takeover .season-facts,
+.season-takeover .season-actions,
+.season-takeover .season-provisional,
+.season-takeover .season-art-frame,
+.season-takeover .season-trophy,
+.season-takeover .season-new-strip {
+  opacity: 0;
+  translate: 0 26px;
+  transition:
+    opacity 0.8s ease,
+    translate 0.95s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.season-takeover .season-title-line { translate: 0 0.5em; }
+
+.season-takeover.season-live .season-brand,
+.season-takeover.season-live .season-kicker,
+.season-takeover.season-live .season-title-line,
+.season-takeover.season-live .season-tagline,
+.season-takeover.season-live .season-facts,
+.season-takeover.season-live .season-actions,
+.season-takeover.season-live .season-provisional,
+.season-takeover.season-live .season-art-frame,
+.season-takeover.season-live .season-trophy,
+.season-takeover.season-live .season-new-strip {
+  opacity: 1;
+  translate: 0 0;
+}
+
+.season-takeover.season-live .season-brand { transition-delay: 0.05s; }
+.season-takeover.season-live .season-kicker { transition-delay: 0.12s; }
+.season-takeover.season-live .season-title-line:nth-child(1) { transition-delay: 0.2s; }
+.season-takeover.season-live .season-title-line:nth-child(2) { transition-delay: 0.32s; }
+.season-takeover.season-live .season-tagline { transition-delay: 0.42s; }
+.season-takeover.season-live .season-facts { transition-delay: 0.5s; }
+.season-takeover.season-live .season-actions { transition-delay: 0.6s; }
+.season-takeover.season-live .season-provisional { transition-delay: 0.7s; }
+.season-takeover.season-live .season-art-frame { transition-delay: 0.25s; }
+.season-takeover.season-live .season-trophy { transition-delay: 0.5s; }
+.season-takeover.season-live .season-new-strip { transition-delay: 0.8s; }
+
+@keyframes season-breathe {
+  from { opacity: 0.55; transform: scale(0.92); }
+  to { opacity: 0.95; transform: scale(1.08); }
+}
+
+@keyframes season-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(201, 247, 94, 0.55); }
+  50% { box-shadow: 0 0 0 6px rgba(201, 247, 94, 0); }
+}
+
+@keyframes season-shimmer {
+  from { background-position: 0% 50%; }
+  to { background-position: 100% 50%; }
+}
+
+@keyframes season-sheen {
+  0%, 55% { transform: translateX(-55%); opacity: 0; }
+  62% { opacity: 0.85; }
+  82%, 100% { transform: translateX(55%); opacity: 0; }
+}
+
+@keyframes season-float {
+  0%, 100% { transform: translateY(0) rotate(-2deg); }
+  50% { transform: translateY(-10px) rotate(2deg); }
+}
+
+@keyframes season-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* Responsive ------------------------------------------------------------ */
+@media (max-width: 1080px) {
+  .season-takeover-inner {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.85fr);
+    gap: 28px;
+  }
+  .season-takeover-art { min-height: clamp(320px, 40vw, 460px); }
+}
+
+@media (max-width: 900px) {
+  .season-takeover-inner {
+    grid-template-columns: 1fr;
+    padding-top: clamp(34px, 6vw, 54px);
+  }
+  .season-takeover-art {
+    order: -1;
+    min-height: clamp(240px, 46vw, 340px);
+    margin-bottom: -12px;
+  }
+  .season-art-frame { width: min(52vw, 250px); }
+  .season-trophy { width: min(28vw, 140px); right: 16%; bottom: 0; }
+  .season-title { font-size: clamp(2.5rem, 9vw, 4rem); }
+}
+
+@media (max-width: 620px) {
+  .season-takeover { margin-top: 10px; }
+  .season-takeover-inner { gap: 18px; padding-inline: 20px; }
+  .season-takeover-art { min-height: 215px; }
+  .season-art-frame { width: min(56vw, 210px); border-radius: 16px; }
+  .season-trophy { width: min(30vw, 112px); }
+  .season-facts { gap: 10px 0; }
+  .season-facts li { padding-inline: 12px; }
+  .season-actions { gap: 10px; }
+  .season-actions .btn { flex: 1 1 100%; }
+  .season-explore { justify-content: flex-start; }
+  .season-new-strip { padding-inline: 20px; }
+}
+
+@media (max-width: 380px) {
+  .season-title { font-size: 2.25rem; }
+  .season-facts strong { font-size: 1.15rem; }
+  .season-facts span { font-size: 0.6rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .season-takeover .season-brand,
+  .season-takeover .season-kicker,
+  .season-takeover .season-title-line,
+  .season-takeover .season-tagline,
+  .season-takeover .season-facts,
+  .season-takeover .season-actions,
+  .season-takeover .season-provisional,
+  .season-takeover .season-art-frame,
+  .season-takeover .season-trophy,
+  .season-takeover .season-new-strip {
+    opacity: 1;
+    translate: none;
+    transition: none;
+  }
+  .season-takeover-glow,
+  .season-trophy,
+  .season-orbit-a,
+  .season-art-sheen,
+  .season-title-accent {
+    animation: none;
+  }
+  .season-takeover-bg,
+  .season-takeover-art {
+    transform: none;
+    transition: none;
   }
 }

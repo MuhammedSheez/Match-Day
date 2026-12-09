@@ -47,6 +47,7 @@ function renderHostLogin(message = '') {
 function hostTabs(view) {
   const tabs = [
     { id: 'overview', label: 'Overview', icon: 'layout' },
+    { id: 'season', label: 'Season 01', icon: 'trophy' },
     { id: 'teams', label: 'Teams', icon: 'users' }
   ];
   if (view.tournament.format === 'groups_knockout') {
@@ -130,6 +131,7 @@ function renderHostDashboard() {
 
 function hostTabContent(view) {
   switch (state.hostTab) {
+    case 'season': return hostSeasonTab(view);
     case 'teams': return hostTeamsTab(view);
     case 'groups': return hostGroupsTab(view);
     case 'matches': return hostMatchesTab(view);
@@ -137,6 +139,11 @@ function hostTabContent(view) {
     case 'settings': return hostSettingsTab(view);
     default: return hostOverviewTab(view);
   }
+}
+
+function hostSeasonTab() {
+  setTimeout(() => { if (typeof renderHostSeasonAdmin === 'function') renderHostSeasonAdmin(); }, 0);
+  return `<section class="panel" id="host-season-wrap">${bootScreen('Loading Season 01 admin…')}</section>`;
 }
 
 function checkItemHTML({ done, title, sub, action }) {

@@ -80,6 +80,13 @@ function routeHash() {
     return;
   }
 
+  match = path.match(/^\/season\/([^/]+)\/?$/);
+  if (match) { renderSeason(decodeURIComponent(match[1])); window.scrollTo({ top: 0, behavior: 'auto' }); return; }
+  match = path.match(/^\/season\/([^/]+)\/apply\/?$/);
+  if (match) { renderSeasonApply(decodeURIComponent(match[1])); window.scrollTo({ top: 0, behavior: 'auto' }); return; }
+  match = path.match(/^\/season\/([^/]+)\/captain\/?$/);
+  if (match) { renderSeasonCaptain(decodeURIComponent(match[1])); window.scrollTo({ top: 0, behavior: 'auto' }); return; }
+
   match = path.match(/^\/join(?:\/([A-Za-z0-9-]+))?$/);
   if (match) {
     state.joinCode = match[1] ? decodeURIComponent(match[1]).toUpperCase() : '';

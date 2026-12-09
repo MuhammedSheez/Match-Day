@@ -427,6 +427,15 @@ function hostSettingsTab(view) {
                 <label for="settings-loss">Points for a loss</label>
                 <input id="settings-loss" name="pointsLoss" type="number" min="0" max="20" value="${tournament.points.loss}">
               </div>
+              <div class="field ${isGroups ? '' : 'hidden'}" data-groups-setting>
+                <label for="settings-tiebreak">Tiebreaker order</label>
+                <select id="settings-tiebreak" name="tiebreakOrder">
+                  <option value="goal_diff,goals_for,name" ${tournament.tiebreakOrder === 'goal_diff,goals_for,name' || !tournament.tiebreakOrder ? 'selected' : ''}>Goal difference, then goals scored</option>
+                  <option value="goals_for,goal_diff,name" ${tournament.tiebreakOrder === 'goals_for,goal_diff,name' ? 'selected' : ''}>Goals scored, then goal difference</option>
+                  <option value="wins,goal_diff,goals_for,name" ${tournament.tiebreakOrder === 'wins,goal_diff,goals_for,name' ? 'selected' : ''}>Most wins, then goal difference</option>
+                </select>
+                <span class="field-hint">Points always decide first; this orders teams level on points.</span>
+              </div>
               <div class="field">
                 <label for="settings-match-minutes">Match length (minutes)</label>
                 <input id="settings-match-minutes" name="matchMinutes" type="number" min="10" max="180" value="${tournament.matchMinutes}">
