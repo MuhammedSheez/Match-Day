@@ -19,12 +19,14 @@ function renderLanding(options = {}) {
         ${brandHTML()}
         <div class="nav-links">
           <a href="#season-01">Season 01</a>
+          <a href="#/season/season-01/host">Season 01 Host</a>
           <a href="#features">Features</a>
           <a href="#how">How it works</a>
           <a href="#demo">Live demo</a>
         </div>
         ${navMenuHTML([
           '<a href="#season-01">Season 01</a>',
+          '<a href="#/season/season-01/host">Season 01 Host Portal</a>',
           '<a href="#features">Features</a>',
           '<a href="#how">How it works</a>',
           '<a href="#demo">Live demo</a>',
