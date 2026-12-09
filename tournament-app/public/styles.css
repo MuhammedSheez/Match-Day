@@ -1394,6 +1394,15 @@ select {
   gap: 3px;
 }
 
+.side-section-label {
+  margin: 2px 8px 1px;
+  color: var(--muted-2);
+  font-size: 0.61rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
 .tab-btn {
   display: flex;
   align-items: center;
@@ -1496,6 +1505,24 @@ select {
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+
+.dash-context {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 2px;
+}
+
+.dash-context .kicker {
+  margin: 0;
+}
+
+.dash-context .badge {
+  color: var(--muted-2);
+  border-color: var(--line);
+  background: transparent;
+  font-size: 0.61rem;
 }
 
 .dash-title h1 {
@@ -3190,6 +3217,51 @@ tr.is-me td:first-child {
   font-size: 0.76rem;
   color: var(--muted-2);
   text-align: center;
+}
+
+.host-login-points {
+  display: grid;
+  gap: 8px;
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+
+.host-login-points > div {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  column-gap: 9px;
+  align-items: center;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.host-login-points > div > span {
+  grid-row: span 2;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--accent);
+  background: var(--accent-dim);
+}
+
+.host-login-points svg {
+  width: 15px;
+  height: 15px;
+}
+
+.host-login-points strong {
+  font-size: 0.78rem;
+}
+
+.host-login-points small {
+  color: var(--muted-2);
+  font-size: 0.7rem;
+  line-height: 1.4;
 }
 
 /* ==========================================================================

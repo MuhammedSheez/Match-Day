@@ -24,9 +24,9 @@ function renderHostLogin(message = '') {
   app.innerHTML = `<div class="auth-wrap">
     <div class="auth-card">
       ${brandHTML()}
-      <span class="kicker">Host access</span>
-      <h1 style="margin-top:12px">Open your dashboard</h1>
-      <p>Enter the host code you saved when the tournament was created. It looks like <span class="mono accent">HOST-XXXX</span>.</p>
+      <span class="kicker">Host Portal</span>
+      <h1 style="margin-top:12px">Your tournament command center</h1>
+      <p>Review teams, build fixtures, update scores and keep every captain on the same page. Enter the private host code you saved when the tournament was created.</p>
       ${message ? `<div class="warning-box" style="margin-bottom:16px">${icon('alert')}<span>${esc(message)}</span></div>` : ''}
       <form data-form="host-lookup">
         <div class="field">
@@ -35,6 +35,11 @@ function renderHostLogin(message = '') {
         </div>
         <button class="btn btn-primary btn-block" type="submit">${icon('arrow')} Open dashboard</button>
       </form>
+      <div class="host-login-points">
+        <div><span>${icon('users')}</span><strong>Approve teams</strong><small>Review captains and squads</small></div>
+        <div><span>${icon('calendar')}</span><strong>Run matchday</strong><small>Schedule pitches and scores</small></div>
+        <div><span>${icon('shield')}</span><strong>Share safely</strong><small>Keep host access private</small></div>
+      </div>
       <div class="fineprint">
         Want to look around first? <button type="button" class="link" data-action="demo-host" style="border:0;background:none;padding:0;font:inherit">Open the demo tournament</button>
         <br>No tournament yet? <a class="link" href="#/">Create one</a>
@@ -85,13 +90,14 @@ function renderHostDashboard() {
     <aside class="sidebar">
       ${brandHTML()}
       <div class="side-tournament">
-        <div>
-          <div class="label">Tournament</div>
+       <div>
+         <div class="label">Active tournament</div>
           <div class="side-name">${esc(tournament.name)}</div>
         </div>
         <div class="meta">${statusBadge(tournament.status)}</div>
       </div>
-      <nav class="tab-nav" aria-label="Host sections">
+       <div class="side-section-label">Manage tournament</div>
+       <nav class="tab-nav" aria-label="Host sections">
         ${tabs.map((tab) => `<button type="button" class="tab-btn ${state.hostTab === tab.id ? 'active' : ''}" data-action="host-tab" data-tab="${tab.id}">
           ${icon(tab.icon)}
           <span>${tab.label}</span>
@@ -106,9 +112,10 @@ function renderHostDashboard() {
     </aside>
 
     <main class="dash-main" id="main">
-      <header class="dash-head">
-        <div class="dash-title">
-          <div class="row gap-10 wrap">${statusBadge(tournament.status)}<span class="badge">${esc(formatLabel(tournament.format))}</span></div>
+       <header class="dash-head">
+         <div class="dash-title">
+           <div class="dash-context"><span class="kicker">Host Portal</span><span class="badge">Private workspace</span></div>
+           <div class="row gap-10 wrap">${statusBadge(tournament.status)}<span class="badge">${esc(formatLabel(tournament.format))}</span></div>
           <h1>${esc(tournament.name)}</h1>
           <span class="sub">${subtitleBits.join(' · ')}</span>
         </div>
