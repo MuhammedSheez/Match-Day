@@ -405,7 +405,7 @@ function renderSeasonHostLogin(message = '') {
       <form data-form="season-host-lookup">
         <div class="field">
           <label for="season-host-code">Season 01 host code</label>
-          <input id="season-host-code" name="code" type="password" required maxlength="40" placeholder="WXJY-5645" autocomplete="off" autocapitalize="characters" autofocus>
+          <input id="season-host-code" name="code" type="password" required maxlength="40" placeholder="Enter your private host code" autocomplete="off" autocapitalize="characters" autofocus>
         </div>
         <button class="btn btn-primary btn-block" type="submit">${icon('arrow')} Open Season 01 board</button>
       </form>
