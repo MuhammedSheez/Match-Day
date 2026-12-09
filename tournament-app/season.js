@@ -243,7 +243,9 @@ function publicSeasonView(season) {
   var reference = ageReferenceDate(season);
   var everOpened = config.applicationsEverOpened || Boolean(season.applications_open) || counts.total > 0;
   var applicationsPhase = canApply ? 'open'
-    : ((everOpened || ['locked', 'in_progress', 'completed', 'cancelled'].indexOf(season.status) !== -1) ? 'closed' : 'soon');
+    : ((!season.published || season.status === 'draft')
+      ? 'soon'
+      : ((everOpened || ['locked', 'in_progress', 'completed', 'cancelled'].indexOf(season.status) !== -1) ? 'closed' : 'soon'));
   return {
     slug: season.slug,
     name: season.name,

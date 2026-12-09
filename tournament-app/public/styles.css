@@ -3609,7 +3609,13 @@ tr.is-me td:first-child {
   display: flex; align-items: flex-start; gap: 10px; line-height: 1.5;
   font-size: .92rem; cursor: pointer;
 }
-.check-row input { margin-top: 3px; flex: 0 0 auto; }
+.check-row input {
+  width: 18px;
+  min-width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  flex: 0 0 18px;
+}
 .admin-app-list { display: grid; gap: 12px; }
 .admin-app-card {
   border: 1px solid var(--line, #e5e7eb); border-radius: 14px; padding: 14px 16px;
