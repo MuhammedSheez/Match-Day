@@ -376,6 +376,16 @@ async function runAction(action, el) {
       toast('You left the team view.', 'info');
       break;
 
+    case 'season-toggle-code': {
+      const input = document.getElementById('cap-code');
+      if (!input) break;
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      const label = el.querySelector('span');
+      if (label) label.textContent = show ? 'Hide' : 'Show';
+      el.setAttribute('aria-label', show ? 'Hide access code' : 'Show access code');
+      break;
+    }
     case 'season-captain-logout': {
       const token = localStorage.getItem('matchday.seasonCaptainToken') || '';
       localStorage.removeItem('matchday.seasonCaptainToken');
@@ -388,7 +398,7 @@ async function runAction(action, el) {
       const rows = document.getElementById('season-squad-rows');
       if (!rows) break;
       const i = rows.querySelectorAll('[data-squad-row]').length;
-      rows.insertAdjacentHTML('beforeend', captainSquadRow({ fullName:'', grade:'8', section:'', position:'', jerseyNumber:'', isCaptain:false }, i));
+       rows.insertAdjacentHTML('beforeend', captainSquadRow({ fullName:'', dateOfBirth:'', nationality:'Indian', residenceCity:'Jeddah', school:'', position:'', jerseyNumber:'', isCaptain:false }, i));
       break;
     }
     case 'season-remove-player': {
@@ -772,8 +782,10 @@ async function handleForm(form) {
         resetBusy = setFormBusy(form, true);
         const body = {
           fullName: get('fullName'),
-          grade: get('grade'),
-          section: get('section'),
+          dateOfBirth: get('dateOfBirth'),
+          school: get('school'),
+          nationality: get('nationality'),
+          residenceCity: get('residenceCity'),
           phone: get('phone'),
           email: get('email'),
           teamName: get('teamName'),
@@ -818,8 +830,10 @@ async function handleForm(form) {
           const cap = form.querySelector('[name="p_captain"]:checked');
           return {
             fullName: q('p_name'),
-            grade: q('p_grade'),
-            section: q('p_section'),
+            dateOfBirth: q('p_dob'),
+            nationality: q('p_nationality'),
+            residenceCity: q('p_city'),
+            school: q('p_school'),
             position: q('p_pos'),
             jerseyNumber: q('p_jersey') === '' ? null : Number(q('p_jersey')),
             isCaptain: cap ? Number(cap.value) === i : i === 0
@@ -843,7 +857,8 @@ async function handleForm(form) {
           showAds: form.querySelector('[name="showAds"]').checked,
           teamLimit: Number(get('teamLimit') || 16),
           minPlayers: Number(get('minPlayers') || 7),
-          maxPlayers: Number(get('maxPlayers') || 9),
+          maxPlayers: 9,
+           venue: get('venue'),
           applicationFeeAmount: get('applicationFeeAmount'),
           linkedPublicCode: get('linkedPublicCode'),
           registrationWindowStart: get('registrationWindowStart'),

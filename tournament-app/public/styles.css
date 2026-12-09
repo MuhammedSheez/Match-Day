@@ -2935,6 +2935,12 @@ tr.is-me td:first-child {
   font-size: 0.85rem;
 }
 
+.public-hero .meta svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+}
+
 .public-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.65fr);
@@ -3595,6 +3601,9 @@ tr.is-me td:first-child {
   padding: 12px 14px; border-radius: 12px; line-height: 1.6;
   background: rgba(37,99,235,.06); border: 1px solid rgba(37,99,235,.16);
 }
+.code-input-row { display: flex; gap: 8px; align-items: stretch; }
+.code-input-row input { flex: 1 1 auto; min-width: 0; }
+.code-input-row .btn { flex: 0 0 auto; white-space: nowrap; }
 .form-stack { display: flex; flex-direction: column; gap: 12px; }
 .check-row {
   display: flex; align-items: flex-start; gap: 10px; line-height: 1.5;
@@ -3615,8 +3624,8 @@ tr.is-me td:first-child {
 .squad-editor-head,
 .squad-editor-row {
   display: grid;
-  grid-template-columns: 1.6fr .6fr .7fr 1fr .5fr .7fr .4fr;
-  gap: 8px; align-items: center; min-width: 620px;
+  grid-template-columns: 1.25fr 1fr 1fr .9fr 1fr 1fr .4fr .6fr .35fr;
+  gap: 8px; align-items: center; min-width: 760px;
 }
 .squad-editor-head {
   font-size: .72rem; text-transform: uppercase; letter-spacing: .04em;
@@ -3627,6 +3636,10 @@ tr.is-me td:first-child {
 .squad-editor-row select {
   width: 100%; padding: 8px 9px; border-radius: 8px;
   border: 1px solid var(--line, #d1d5db); background: #fff; font: inherit; font-size: .88rem;
+}
+.squad-editor-row input[type="date"] {
+  min-width: 0;
+  font-size: .82rem;
 }
 .squad-editor-row input[type="radio"] { width: auto; }
 .squad-editor-row .btn-icon { justify-self: center; }
@@ -3678,8 +3691,8 @@ tr.is-me td:first-child {
   height: 112%;
   object-fit: cover;
   object-position: 62% 42%;
-  filter: blur(3px) saturate(1.05) brightness(0.55);
-  opacity: 0.6;
+  filter: blur(6px) saturate(1.02) brightness(0.5);
+  opacity: 0.4;
   transform:
     scale(1.06)
     translate3d(calc(var(--season-px, 0) * -12px), calc(var(--season-py, 0) * -10px), 0);
@@ -3982,9 +3995,11 @@ tr.is-me td:first-child {
 
 .season-trophy {
   position: absolute;
-  right: clamp(-10px, 1vw, 18px);
-  bottom: clamp(-18px, -1vw, 4px);
-  width: clamp(120px, 14vw, 190px);
+  right: clamp(-26px, -1.4vw, -10px);
+  bottom: clamp(-58px, -4vw, -28px);
+  z-index: 3;
+  width: clamp(104px, 12vw, 168px);
+  height: auto;
   aspect-ratio: 1;
   object-fit: contain;
   border-radius: 50%;

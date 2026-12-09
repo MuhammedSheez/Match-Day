@@ -289,6 +289,17 @@ function openDatabase() {
   ensureColumn('seasons', 'linked_tournament_id', 'TEXT');
   ensureColumn('seasons', 'linked_public_code', 'TEXT');
   ensureColumn('seasons', 'registration_fee_note', "TEXT DEFAULT ''");
+
+  // Player age eligibility uses date of birth; school is optional context.
+  // Kept private: only the authenticated host dashboard can read these values.
+  ensureColumn('season_applications', 'date_of_birth', 'TEXT');
+  ensureColumn('season_applications', 'school', 'TEXT');
+  ensureColumn('season_applications', 'nationality', 'TEXT');
+  ensureColumn('season_applications', 'residence_city', 'TEXT');
+  ensureColumn('season_players', 'date_of_birth', 'TEXT');
+  ensureColumn('season_players', 'school', 'TEXT');
+  ensureColumn('season_players', 'nationality', 'TEXT');
+  ensureColumn('season_players', 'residence_city', 'TEXT');
 }
 
 function closeDatabase() {

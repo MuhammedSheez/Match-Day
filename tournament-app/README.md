@@ -123,10 +123,10 @@ Host (send `x-host-code`):
 
 Season 01 is built into the same app as an additive, non-destructive layer. It does not change the existing tournaments, demo data or host/captain flows.
 
-- **Public portal** — `#/season/season-01` shows only published information: status, eligibility, rules, format, prize (champions only), announcements and a link to the linked tournament's fixtures.
-- **Captain application** — `#/season/season-01/apply`. IISJ Grade 8/9, Indian, born 2009+, guardian consent, duplicate protection by team/phone, no payment collected.
-- **Captain portal** — `#/season/season-01/captain`. Approved captains sign in with their reference (`S01-XXXX-XXXX`) and a private access code (`CAP-XXXX-XXXX`). Codes are stored as SHA-256 hashes, expire after 30 days, can be revoked, and sessions are team-scoped and expire after 14 days.
-- **Squad rules** — 7–9 players including the captain, Grade 8/9 only, unique jersey numbers, editable until an admin locks the squad. Player data is never public and no player accounts are created.
+- **Public portal** — `#/season/season-01` shows only published information: status, eligibility, rules, format, confirmed SAR 300 Champions' Cash Prize, announcements and a link to the linked tournament's fixtures. Venue, dates, registration fees and physical prizes are marked “To be announced” until confirmed.
+- **Captain application** — `#/season/season-01/apply`. Open to any Indian football player residing in Jeddah aged 16 or under on the tournament date, any school; guardian consent, duplicate protection by team/phone, no payment collected. Date of birth and optional school are stored privately for eligibility checks.
+- **Captain portal** — `#/season/season-01/captain`. Approved captains sign in with their reference (`S01-XXXX-XXXX`) and a private access code (`CAP-XXXX-XXXX`), with a show/hide control on the code field. Codes are stored as SHA-256 hashes, expire after 30 days, can be revoked, and sessions are team-scoped and expire after 14 days.
+- **Squad rules** — 7–9 players including the captain, every player 16 or under on the tournament date, mixed-school teams allowed, unique jersey numbers, editable until an admin locks the squad. Player data is never public and no player accounts are created.
 - **Admin tab** — open the Season 01 tab inside a host dashboard. Admin actions are server-enforced and require a valid host session (`x-host-code`).
 - **Homepage invitation** — the landing page opens with a cinematic Season 01 takeover under the hero. It uses the supplied Season 01 logo, trophy, key-art and stadium artwork, reflects the live season status and registration availability, and can be reworded or switched off from the admin tab without a code change.
 
@@ -135,7 +135,7 @@ Season 01 is built into the same app as an additive, non-destructive layer. It d
 1. **Open the admin tab** — sign in to a host dashboard, then choose **Season 01** in the left navigation.
 2. **Publish the portal** — under Season controls set status to `open` and tick **Season published**.
 3. **Open applications** — tick **Applications open** and save. The public Apply buttons appear automatically.
-4. **Review applications** — the Applications list shows captain, grade, section, guardian and status. Use **Export CSV** for a spreadsheet.
+4. **Review applications** — the Applications list shows captain, age/date of birth, school, guardian and status. Use **Export CSV** for a spreadsheet.
 5. **Approve or waitlist captains** - use **Approve**, **Waitlist**, **Reject** or **Needs correction**. Approval is blocked at the team limit (16 by default); move extra captains to the waitlist.
 6. **Issue a captain access code** — after approval, press **Issue captain code** and send the shown reference + code privately to the captain. It is displayed once; only its hash is stored.
 7. **Revoke or reset access** — press **Revoke code** to invalidate the code and sign the captain out; issue a new code afterwards.

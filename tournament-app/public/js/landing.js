@@ -102,7 +102,7 @@ function renderLanding(options = {}) {
               <span class="season-title-line">The first</span>
               <span class="season-title-line season-title-accent">Matchday Cup.</span>
             </h2>
-            <p class="season-tagline" data-season-tagline>16 planned teams. 7-a-side football. One champion. A new Matchday tradition begins at IISJ.</p>
+            <p class="season-tagline" data-season-tagline>16 planned teams. 7-a-side football. One champion. Open to Indian players in Jeddah aged 16 or under.</p>
             <ul class="season-facts" aria-label="Season 01 format">
               <li><strong>16</strong><span>planned teams</span></li>
               <li><strong>7-a-side</strong><span>football</span></li>
@@ -113,7 +113,7 @@ function renderLanding(options = {}) {
               <a class="btn btn-ghost season-cta" data-season-portal href="#/season/season-01/captain">${icon('key')} Enter Captain's Portal</a>
               <a class="season-explore" data-season-explore href="#/season/season-01">Explore Season 01 <span aria-hidden="true">&rarr;</span></a>
             </div>
-            <p class="season-provisional" data-season-note>Details are provisional until confirmed by the organiser.</p>
+            <p class="season-provisional" data-season-note>Venue, dates, registration fees and physical prizes: to be announced.</p>
           </div>
           <div class="season-takeover-art" aria-hidden="true">
             <div class="season-art-frame">
@@ -367,7 +367,7 @@ async function hydrateSeasonInvite() {
   if (teamLimitFact && teamLimit > 0) teamLimitFact.textContent = String(teamLimit);
 
   const note = section.querySelector('[data-season-note]');
-  if (note) note.textContent = invitation.note || 'Details are provisional until confirmed by the organiser.';
+  if (note) note.textContent = invitation.note || 'Venue, dates, registration fees and physical prizes: to be announced.';
 
   const status = section.querySelector('[data-season-status]');
   const apply = section.querySelector('[data-season-apply]');
@@ -401,6 +401,9 @@ async function hydrateSeasonInvite() {
   } else if (season.canApply) {
     label = 'Season 01 · Applications open';
     stateClass = 'is-open';
+  } else if (season.applicationsPhase === 'soon') {
+    label = 'Season 01 · Applications opening soon';
+    stateClass = 'is-soon';
   } else {
     label = 'Season 01 · Applications closed';
     stateClass = 'is-closed';
@@ -419,10 +422,11 @@ async function hydrateSeasonInvite() {
       apply.removeAttribute('title');
     } else {
       apply.href = '#/season/' + slug;
-      apply.innerHTML = 'Applications closed ' + icon('arrow');
+      const soon = season.applicationsPhase === 'soon';
+      apply.innerHTML = (soon ? 'Applications Opening Soon ' : 'Applications closed ') + icon('arrow');
       apply.classList.add('is-closed');
       apply.removeAttribute('aria-disabled');
-      apply.title = 'Applications are currently closed. Open Season 01 for details.';
+      apply.title = soon ? 'Captain applications are opening soon. Open Season 01 for details.' : 'Applications are currently closed. Open Season 01 for details.';
     }
   }
 }

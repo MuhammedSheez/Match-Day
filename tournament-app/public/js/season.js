@@ -48,6 +48,11 @@ async function renderSeason() {
   }
 }
 
+function seasonApplyLabel(s) {
+  if (s.canApply) return 'Apply as captain';
+  return s.applicationsPhase === 'soon' ? 'Applications opening soon' : 'Applications closed';
+}
+
 function renderSeasonPage(s) {
   const spots = s.counts ? s.counts.spotsLeft : 0;
   const approved = s.counts ? s.counts.approved : 0;
@@ -75,12 +80,12 @@ function renderSeasonPage(s) {
         <div class="meta">
           <span>${icon('users')} ${s.teamLimit} captain slots</span><span>&middot;</span>
           <span>${icon('calendar')} ${esc(s.seasonStartDate || 'Start date TBA')}</span><span>&middot;</span>
-          <span>${icon('trophy')} ${esc((s.prize && s.prize.amount) || 'Champions prize')}</span>
+          <span>${icon('trophy')} ${esc(((s.prize && s.prize.amount) || 'SAR 300') + ((s.prize && s.prize.title) ? ' — ' + s.prize.title : ''))}</span>
         </div>
         <div class="row gap-8 wrap" style="margin-top:22px">
           ${s.canApply
             ? `<a class="btn btn-primary btn-sm" href="#/season/${SEASON_SLUG}/apply">Apply as captain</a>`
-            : '<span class="btn btn-ghost btn-sm" aria-disabled="true">Applications closed</span>'}
+            : `<span class="btn btn-ghost btn-sm" aria-disabled="true">${esc(seasonApplyLabel(s))}</span>`}
           ${s.captainPortalEnabled
             ? `<a class="btn btn-ghost btn-sm" href="#/season/${SEASON_SLUG}/captain">${icon('key')} Captain portal</a>`
             : '<span class="btn btn-ghost btn-sm" aria-disabled="true">Captain portal opens soon</span>'}
@@ -92,11 +97,14 @@ function renderSeasonPage(s) {
           <section class="panel">
             <div class="panel-head"><div><h2>What this season is</h2><p>Official Matchday Cup Season 01 information.</p></div></div>
             <div class="stack" style="gap:10px">
-              <div class="row spread gap-10"><span class="small muted">Eligibility</span><span class="small bold" style="text-align:right">IISJ Grade 8–9 boys (Indian), born 2009+</span></div>
+              <div class="row spread gap-10"><span class="small muted">Eligibility</span><span class="small bold" style="text-align:right">Indian players in Jeddah, 16 or under</span></div>
               <div class="row spread gap-10"><span class="small muted">Format</span><span class="small bold">4 groups of 4, top 2 qualify</span></div>
               <div class="row spread gap-10"><span class="small muted">Knockout</span><span class="small bold">Quarter-finals → Semis → Final</span></div>
               <div class="row spread gap-10"><span class="small muted">Total matches</span><span class="small bold">31</span></div>
-              <div class="row spread gap-10"><span class="small muted">Registration</span><span class="small bold" style="text-align:right">${regLine}</span></div>
+              <div class="row spread gap-10"><span class="small muted">Venue</span><span class="small bold" style="text-align:right">${esc(s.venue || 'To be announced')}</span></div>
+              <div class="row spread gap-10"><span class="small muted">Tournament dates</span><span class="small bold" style="text-align:right">${esc(s.seasonStartDate || 'To be announced')}</span></div>
+              <div class="row spread gap-10"><span class="small muted">Registration fee</span><span class="small bold" style="text-align:right">${esc(s.applicationFeeAmount || 'To be announced')}</span></div>
+              <div class="row spread gap-10"><span class="small muted">Registration window</span><span class="small bold" style="text-align:right">${regLine}</span></div>
               <div class="row spread gap-10"><span class="small muted">Captain slots</span><span class="small bold">${approved} approved / ${s.teamLimit} (${spots} left)</span></div>
             </div>
             <p class="small muted" style="margin-top:14px;line-height:1.7">${esc(s.formatSummary || '')}</p>
@@ -116,12 +124,12 @@ function renderSeasonPage(s) {
 
         <div>
           <section class="panel">
-            <div class="panel-head"><div><h2>Prize</h2><p>Champions only.</p></div></div>
+            <div class="panel-head"><div><h2>Prize</h2><p>Independently funded.</p></div></div>
             <div class="prize-card">
-              <div class="kicker">Champions prize</div>
-              <div class="prize-amount">${esc((s.prize && s.prize.amount) || 'TBA')}</div>
+              <div class="kicker">${esc((s.prize && s.prize.title) || "Champions' Cash Prize")}</div>
+              <div class="prize-amount">${esc((s.prize && s.prize.amount) || 'SAR 300')}</div>
               <p class="small muted" style="margin-top:8px;line-height:1.7">${esc((s.prize && s.prize.notes) || '')}</p>
-              <p class="tiny muted-2" style="margin-top:10px">${s.prize && s.prize.confirmed ? 'Prize confirmed by organizers.' : 'Prize shown as planned; organizer confirmation pending.'}</p>
+              <p class="tiny muted-2" style="margin-top:10px">${s.prize && s.prize.confirmed ? 'Prize confirmed by organizers. No runner-up or individual awards.' : 'Prize shown as planned; organizer confirmation pending.'}</p>
             </div>
           </section>
 
@@ -130,7 +138,7 @@ function renderSeasonPage(s) {
             <p class="small muted" style="line-height:1.7;margin-bottom:14px">Captains submit an application. Approved captains receive a private access code for squad submission and tournament updates.</p>
             ${s.canApply
               ? `<a class="btn btn-primary btn-block" href="#/season/${SEASON_SLUG}/apply">Apply as captain</a>`
-              : '<div class="notice-box">Applications are currently closed.</div>'}
+              : `<div class="notice-box">${esc(seasonApplyLabel(s))}. Check back for the announcement.</div>`}
             <a class="btn btn-ghost btn-block" style="margin-top:8px" href="#/season/${SEASON_SLUG}/captain">I have a captain code</a>
           </section>
 
@@ -171,7 +179,7 @@ async function renderSeasonApply() {
     return;
   }
   if (!season.canApply) {
-    app.innerHTML = errorScreen('Applications closed', 'Captain applications are not open right now.');
+    app.innerHTML = errorScreen(seasonApplyLabel(season), season.applicationsPhase === 'soon' ? 'Captain applications are opening soon. Check back shortly.' : 'Captain applications are not open right now.');
     return;
   }
   app.innerHTML = `
@@ -180,14 +188,16 @@ async function renderSeasonApply() {
       <div class="row gap-8 wrap" style="margin-bottom:14px"><a class="link small" href="#/season/${SEASON_SLUG}">&larr; Season 01</a></div>
       <div class="section-head">
         <div><span class="kicker">Captain application</span><h1 style="margin-top:10px">Apply for Matchday Cup — Season 01</h1></div>
-        <p>Only for IISJ Grade 8/9 boys (Indian, born 2009 or later). No payment is collected now.</p>
+        <p>Open to Indian football players residing in Jeddah, 16 or under on the tournament date. Any school. No payment is collected now.</p>
       </div>
       <form class="panel form-stack" data-form="season-apply" style="margin-top:18px">
         <div class="notice-box"><strong>Before you apply:</strong> You are applying as a team captain. If approved, you will receive a private access code to submit your squad. ${esc(season.eligibilityText || '')}</div>
         <div class="form-grid">
           ${field('fullName', 'Captain full name', 'text', 'Your full name', true)}
-          ${selectField('grade', 'Grade', [['8', 'Grade 8'], ['9', 'Grade 9']], true)}
-          ${field('section', 'Section', 'text', 'e.g. A')}
+          ${field('dateOfBirth', 'Date of birth', 'date', '', true)}
+          ${field('school', 'School (optional)', 'text', 'School name')}
+          ${field('nationality', 'Nationality', 'text', 'Indian', true, 'Indian')}
+          ${field('residenceCity', 'City of residence', 'text', 'Jeddah', true, 'Jeddah')}
           ${field('phone', 'Captain phone / WhatsApp', 'tel', '+966…', true)}
           ${field('email', 'Email (optional)', 'email', 'you@example.com')}
           ${field('teamName', 'Team name', 'text', 'Your team name', true)}
@@ -199,9 +209,9 @@ async function renderSeasonApply() {
         </div>
         <div class="field" style="margin-top:10px"><label for="experience">Football experience (optional)</label><textarea id="experience" name="experience" rows="3" maxlength="500" placeholder="Teams played for, position, etc."></textarea></div>
         <div class="field"><label for="notes">Notes (optional)</label><textarea id="notes" name="notes" rows="2" maxlength="500" placeholder="Anything the organizer should know"></textarea></div>
-        <label class="check-row"><input type="checkbox" name="eligibilityConfirmed" required> <span>I confirm I meet the eligibility requirements (IISJ Grade 8/9, Indian, born 2009 or later) and the information is accurate.</span></label>
-        <label class="check-row"><input type="checkbox" name="guardianConfirmed" required> <span>I confirm my parent/guardian is aware and consents to this registration. I understand Matchday stores this info for tournament administration only.</span></label>
-        <p class="tiny muted-2">Privacy: your details are used for Season 01 administration and are not shown publicly. No payment is collected on this form.</p>
+        <label class="check-row"><input type="checkbox" name="eligibilityConfirmed" required> <span>I confirm I am an Indian football player residing in Jeddah, 16 or under on the tournament date, and the information is accurate.</span></label>
+        <label class="check-row"><input type="checkbox" name="guardianConfirmed" required> <span>I confirm my parent/guardian is aware and consents to this registration. I understand Matchday stores date of birth, school, nationality, residence and contact details only for tournament administration and keeps them private.</span></label>
+        <p class="tiny muted-2">Privacy: your date of birth, school and contact details are used for Season 01 eligibility and administration only. They are never shown publicly. No payment is collected on this form.</p>
         <div class="row gap-8 wrap" style="margin-top:8px">
           <button class="btn btn-primary" type="submit">Submit application</button>
           <a class="btn btn-ghost" href="#/season/${SEASON_SLUG}">Cancel</a>
@@ -239,7 +249,12 @@ function renderSeasonCaptainLogin(message) {
     ${message ? `<div class="warning-box" style="margin-bottom:16px">${icon('alert')}<span>${esc(message)}</span></div>` : ''}
     <form data-form="season-captain-login">
       <div class="field"><label for="cap-ref">Application reference</label><input id="cap-ref" name="reference" required maxlength="30" placeholder="S01-XXXX-XXXX" autocomplete="off" autocapitalize="characters"></div>
-      <div class="field"><label for="cap-code">Access code</label><input id="cap-code" name="code" required maxlength="40" placeholder="CAP-XXXX-XXXX" autocomplete="off" autocapitalize="characters"></div>
+      <div class="field"><label for="cap-code">Access code</label>
+        <div class="code-input-row">
+          <input id="cap-code" name="code" type="password" required maxlength="40" placeholder="CAP-XXXX-XXXX" autocomplete="off" autocapitalize="characters">
+          <button class="btn btn-ghost btn-sm" type="button" data-action="season-toggle-code" aria-label="Show access code">${icon('lock')} <span>Show</span></button>
+        </div>
+      </div>
       <button class="btn btn-primary btn-block" type="submit">${icon('arrow')} Sign in</button>
     </form>
     <div class="fineprint">No code yet? <a class="link" href="#/season/${SEASON_SLUG}/apply">Apply as captain</a> or wait for organizer approval.<br><a class="link" href="#/season/${SEASON_SLUG}">Back to Season 01</a></div>
@@ -252,8 +267,10 @@ function captainSquadRow(p, i, locked) {
   const dis = locked ? 'disabled' : '';
   return `<div class="squad-editor-row" data-squad-row>
     <input name="p_name_${i}" placeholder="Full name" value="${esc(p.fullName || '')}" maxlength="80" required ${dis}>
-    <select name="p_grade_${i}" ${dis}><option value="8"${String(p.grade) === '8' ? ' selected' : ''}>8</option><option value="9"${String(p.grade) === '9' ? ' selected' : ''}>9</option></select>
-    <input name="p_section_${i}" placeholder="Sec" value="${esc(p.section || '')}" maxlength="10" ${dis}>
+    <input name="p_dob_${i}" type="date" value="${esc(p.dateOfBirth || '')}" required ${dis} aria-label="Date of birth">
+    <input name="p_nationality_${i}" placeholder="Nationality" value="${esc(p.nationality || 'Indian')}" maxlength="60" required ${dis}>
+    <input name="p_city_${i}" placeholder="City" value="${esc(p.residenceCity || 'Jeddah')}" maxlength="80" required ${dis}>
+    <input name="p_school_${i}" placeholder="School" value="${esc(p.school || '')}" maxlength="120" ${dis}>
     <input name="p_pos_${i}" placeholder="Position" value="${esc(p.position || p.role || '')}" maxlength="30" ${dis}>
     <input name="p_jersey_${i}" placeholder="#" value="${p.jerseyNumber == null ? '' : esc(p.jerseyNumber)}" maxlength="2" inputmode="numeric" ${dis}>
     <input type="radio" name="p_captain" value="${i}" ${p.isCaptain ? 'checked' : ''} title="Captain" ${dis}>
@@ -264,17 +281,17 @@ function captainSquadRow(p, i, locked) {
 function captainSquadEditor(players, squad) {
   const rows = (players && players.length
     ? players
-    : [{ fullName: '', grade: '8', section: '', position: '', jerseyNumber: '', isCaptain: true }])
+    : [{ fullName: '', dateOfBirth: '', nationality: 'Indian', residenceCity: 'Jeddah', school: '', position: '', jerseyNumber: '', isCaptain: true }])
     .map((p, i) => captainSquadRow(p, i, squad.locked)).join('');
   return `<form data-form="season-save-squad">
     <div class="squad-editor">
-      <div class="squad-editor-head"><span>Player</span><span>Grade</span><span>Section</span><span>Position</span><span>#</span><span>Captain</span><span></span></div>
+      <div class="squad-editor-head"><span>Player</span><span>Date of birth</span><span>Nationality</span><span>City</span><span>School</span><span>Position</span><span>#</span><span>Captain</span><span></span></div>
       <div id="season-squad-rows">${rows}</div>
     </div>
     <div class="row gap-8 wrap" style="margin-top:12px">
       ${squad.locked ? '' : '<button type="button" class="btn btn-ghost btn-sm" data-action="season-add-player">+ Add player</button>'}
       ${squad.locked ? '' : '<button type="submit" class="btn btn-primary btn-sm">Save squad</button>'}
-      <span class="tiny muted-2">Min ${squad.minPlayers}, max ${squad.maxPlayers}. No duplicate jersey numbers.</span>
+      <span class="tiny muted-2">Min ${squad.minPlayers}, max ${squad.maxPlayers}. All players must be 16 or under on the tournament date. No duplicate jersey numbers.</span>
     </div>
   </form>`;
 }
@@ -319,7 +336,7 @@ function renderCaptainPortal(portal, token) {
       <div class="public-hero" style="padding:0 0 10px">
         <div class="row gap-8 wrap"><span class="badge approved">Approved captain</span><span class="badge">${esc(c.reference)}</span></div>
         <h1 style="margin-top:10px">${esc(c.teamName)}</h1>
-        <p class="small muted">Captain: ${esc(c.captainName)} &middot; Grade ${esc(c.grade)}</p>
+        <p class="small muted">Captain: ${esc(c.captainName)} &middot; 16 or under &middot; ${esc(c.school || 'School not provided')}</p>
       </div>
       <section class="panel" style="margin-bottom:18px">
         <div class="panel-head"><div><h2>Overview</h2><p>Your Season 01 status at a glance.</p></div></div>
@@ -419,7 +436,7 @@ function hostSeasonAdminHTML(season) {
             </div>
             <div class="field"><label for="s-teamLimit">Team limit</label><input id="s-teamLimit" name="teamLimit" type="number" min="2" max="64" value="${settings.teamLimit || 16}"></div>
             <div class="field"><label for="s-minPlayers">Min players</label><input id="s-minPlayers" name="minPlayers" type="number" min="1" max="30" value="${settings.minPlayers || 7}"></div>
-            <div class="field"><label for="s-maxPlayers">Max players</label><input id="s-maxPlayers" name="maxPlayers" type="number" min="1" max="30" value="${settings.maxPlayers || 9}"></div>
+            <div class="field"><label for="s-maxPlayers">Max players</label><input id="s-maxPlayers" name="maxPlayers" type="number" value="9" readonly aria-describedby="s-maxPlayers-note"><span id="s-maxPlayers-note" class="tiny muted-2">Season 01 maximum is fixed at 9 players.</span></div>
           </div>
           <div class="row gap-16 wrap" style="margin-top:6px">
             ${checkboxRow('published', 'Season published', settings.published)}
@@ -434,10 +451,11 @@ function hostSeasonAdminHTML(season) {
             ${field('registrationWindowStart', 'Registration opens', 'text', 'e.g. 10 Jan 2026', false, settings.registrationWindowStart)}
             ${field('registrationWindowEnd', 'Registration closes', 'text', 'e.g. 20 Jan 2026', false, settings.registrationWindowEnd)}
             ${field('seasonStartDate', 'Season start', 'text', 'e.g. 1 Feb 2026', false, settings.seasonStartDate)}
+            ${field('venue', 'Venue', 'text', 'Leave blank for To be announced', false, settings.venue)}
             ${field('applicationFeeAmount', 'Application fee note (no payment collected)', 'text', 'Leave blank if none', false, settings.applicationFeeAmount)}
             ${field('linkedPublicCode', 'Linked tournament public code', 'text', 'e.g. CUP-XXXX', false, settings.linkedPublicCode)}
             ${field('prizeAmount', 'Prize amount', 'text', 'SAR 300', false, settings.prizeAmount)}
-            ${field('prizeTitle', 'Prize title', 'text', 'Champions prize', false, settings.prizeTitle)}
+            ${field('prizeTitle', 'Prize title', 'text', "Champions' Cash Prize", false, settings.prizeTitle)}
           </div>
           <div class="field"><label for="s-prizeNotes">Prize notes</label><textarea id="s-prizeNotes" name="prizeNotes" rows="2">${esc(settings.prizeNotes || '')}</textarea></div>
           <div class="panel" style="margin:6px 0 0;padding:14px 16px;border:1px solid var(--line);background:var(--surface-2)">
@@ -449,7 +467,7 @@ function hostSeasonAdminHTML(season) {
               ${field('invitationHeadline', 'Invitation headline', 'text', 'The inaugural Matchday Cup', false, settings.invitation && settings.invitation.headline)}
               ${field('invitationTagline', 'Invitation tagline', 'text', '16 planned teams. 7-a-side football. One champion.', false, settings.invitation && settings.invitation.tagline)}
             </div>
-            <div class="field" style="margin-top:10px"><label for="s-invitationNote">Provisional note</label><input id="s-invitationNote" name="invitationNote" maxlength="240" value="${esc((settings.invitation && settings.invitation.note) || '')}" placeholder="Details are provisional until confirmed by the organiser."></div>
+            <div class="field" style="margin-top:10px"><label for="s-invitationNote">Provisional note</label><input id="s-invitationNote" name="invitationNote" maxlength="240" value="${esc((settings.invitation && settings.invitation.note) || '')}" placeholder="Venue, dates, registration fees and physical prizes: to be announced."></div>
           </div>
           <div class="field"><label for="s-formatSummary">Format summary</label><textarea id="s-formatSummary" name="formatSummary" rows="2">${esc(settings.formatSummary || '')}</textarea></div>
           <div class="field"><label for="s-rulesText">Rules</label><textarea id="s-rulesText" name="rulesText" rows="4">${esc(settings.rulesText || '')}</textarea></div>
@@ -502,7 +520,7 @@ function hostSeasonApplicationCard(a) {
     <div class="row spread gap-10 wrap">
       <div>
         <div class="row gap-8 wrap"><strong>${esc(a.teamName)}</strong><span class="badge ${a.status === 'approved' ? 'approved' : a.status === 'pending' ? 'pending' : 'group'}">${esc(a.status)}</span></div>
-        <p class="small muted">${esc(a.fullName)} &middot; Grade ${esc(a.grade)}${a.section ? ' &middot; ' + esc(a.section) : ''} &middot; ${esc(a.reference)}</p>
+        <p class="small muted">${esc(a.fullName)}${a.age !== null && a.age !== undefined ? ` &middot; ${esc(a.age)} years old` : ''}${a.dateOfBirth ? ` &middot; DOB ${esc(a.dateOfBirth)}` : ''}${a.school ? ' &middot; ' + esc(a.school) : ''} &middot; ${esc(a.reference)}</p>
       </div>
       <div class="row gap-6 wrap">
         ${a.status !== 'approved' ? `<button class="btn btn-primary btn-sm" type="button" data-action="season-app-approve" data-id="${esc(a.id)}">Approve</button>` : ''}

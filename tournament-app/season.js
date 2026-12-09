@@ -13,6 +13,74 @@ function clean(value, max) { max = max || 200; return String(value == null ? '' 
 function bool(v) { return v ? 1 : 0; }
 function httpError(status, message) { const err = new Error(message); err.status = status; return err; }
 
+const MAX_AGE = 16;
+
+function parseDateOnly(value) {
+  var raw = clean(value, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
+  var d = new Date(raw + 'T00:00:00.000Z');
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== raw) return null;
+  return d;
+}
+
+function parseReferenceDate(value) {
+  var raw = clean(value, 40);
+  if (!raw) return null;
+  var t = Date.parse(raw);
+  if (Number.isNaN(t)) return null;
+  var d = new Date(t);
+  return new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+}
+
+function ageReferenceDate(season) {
+  return parseReferenceDate(season && season.season_start_date)
+    || new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z');
+}
+
+function ageOnDate(dob, reference) {
+  var age = reference.getUTCFullYear() - dob.getUTCFullYear();
+  var month = reference.getUTCMonth() - dob.getUTCMonth();
+  if (month < 0 || (month === 0 && reference.getUTCDate() < dob.getUTCDate())) age -= 1;
+  return age;
+}
+
+function maxDobFor(reference) {
+  var d = new Date(Date.UTC(reference.getUTCFullYear() - MAX_AGE, reference.getUTCMonth(), reference.getUTCDate()));
+  return d.toISOString().slice(0, 10);
+}
+
+function validateDateOfBirth(value, season, who) {
+  var suffix = who ? (' for ' + who) : '';
+  var dob = parseDateOnly(value);
+  if (!dob) throw httpError(400, 'Enter a valid date of birth' + suffix + ' (YYYY-MM-DD).');
+  if (dob.getTime() > Date.now()) throw httpError(400, 'Date of birth cannot be in the future' + suffix + '.');
+  var reference = ageReferenceDate(season);
+  if (ageOnDate(dob, reference) > MAX_AGE) {
+    throw httpError(400, 'Players must be 16 or under on the tournament date' + suffix + '.');
+  }
+  return { dateOfBirth: dob.toISOString().slice(0, 10), age: ageOnDate(dob, reference) };
+}
+
+function validateLocation(nationality, residenceCity, who) {
+  var suffix = who ? (' for ' + who) : '';
+  var national = clean(nationality, 60).toLowerCase();
+  var city = clean(residenceCity, 80).toLowerCase();
+  if (national !== 'indian' && national !== 'india') {
+    throw httpError(400, 'Players must be Indian' + suffix + '.');
+  }
+  if (city !== 'jeddah') {
+    throw httpError(400, 'Players must reside in Jeddah' + suffix + '.');
+  }
+  return { nationality: 'Indian', residenceCity: 'Jeddah' };
+}
+
+const DEFAULT_ELIGIBILITY = 'Open to any Indian football player residing in Jeddah who is 16 or under on the tournament date, regardless of school. Players who are 17 or older on the tournament date are not eligible. Parent or guardian consent is required. Players from different schools may form a team together.';
+const DEFAULT_RULES = 'Matchday Cup Season 01 is open to Indian football players residing in Jeddah who are 16 or under on the tournament date. Players may attend any school, and players from different schools can form a team together. A parent or guardian must consent to participation. Captains apply first; selected captains receive a private access code for squad submission. Respect referees, opponents and the schedule. The SAR 300 Champions\' Cash Prize is confirmed and independently funded. Venue, dates, registration fees and physical prizes will be announced once confirmed.';
+const DEFAULT_PRIZE_TITLE = "Champions' Cash Prize";
+const DEFAULT_PRIZE_NOTES = "SAR 300 Champions' Cash Prize, independently funded. No runner-up, top scorer or individual awards. The prize does not depend on participant entry fees.";
+const DEFAULT_INVITATION_TAGLINE = '16 planned teams. 7-a-side football. One champion. Open to Indian players in Jeddah aged 16 or under.';
+const DEFAULT_INVITATION_NOTE = 'Venue, dates, registration fees and physical prizes: to be announced.';
+
 function sha256(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
 }
@@ -29,9 +97,38 @@ function parseJson(value, fallback) {
   try { return JSON.parse(value); } catch (e) { return fallback; }
 }
 
+function legacySeasonUpgradeNeeded(row) {
+  if (!row) return true;
+  var cfg = parseJson(row.config_json, {});
+  return /IISJ|born 2009|Grade 8/i.test(row.rules_text || '')
+    || /IISJ|born 2009|Grade 8/i.test(row.eligibility_text || '')
+    || row.prize_title === 'Champions prize'
+    || (Number(row.prize_confirmed) === 0 && row.prize_amount === 'SAR 300')
+    || /^Champions only\. Independently funded\./i.test(row.prize_notes || '')
+    || /IISJ/i.test(cfg.invitationTagline || '')
+    || cfg.invitationNote === 'Details are provisional until confirmed by the organiser.';
+}
+
+function upgradeLegacySeason(row) {
+  if (!legacySeasonUpgradeNeeded(row)) return row;
+  var cfg = parseJson(row.config_json, {});
+  var next = Object.assign({}, row);
+  if (/IISJ|born 2009|Grade 8/i.test(next.rules_text || '')) next.rules_text = DEFAULT_RULES;
+  if (/IISJ|born 2009|Grade 8/i.test(next.eligibility_text || '')) next.eligibility_text = DEFAULT_ELIGIBILITY;
+  if (next.prize_title === 'Champions prize') next.prize_title = DEFAULT_PRIZE_TITLE;
+  if (/^Champions only\. Independently funded\./i.test(next.prize_notes || '')) next.prize_notes = DEFAULT_PRIZE_NOTES;
+  if (next.prize_amount === 'SAR 300') next.prize_confirmed = 1;
+  if (/IISJ/i.test(cfg.invitationTagline || '')) cfg.invitationTagline = DEFAULT_INVITATION_TAGLINE;
+  if (cfg.invitationNote === 'Details are provisional until confirmed by the organiser.') cfg.invitationNote = DEFAULT_INVITATION_NOTE;
+  db.prepare(`UPDATE seasons SET prize_title=?, prize_notes=?, prize_confirmed=?, rules_text=?, eligibility_text=?, config_json=?, updated_at=? WHERE id=?`)
+    .run(next.prize_title, next.prize_notes, next.prize_confirmed, next.rules_text, next.eligibility_text, JSON.stringify(cfg), nowISO(), row.id);
+  logSeasonAudit(row.id, 'system', 'Season eligibility updated', 'Updated to open Jeddah-wide U16 eligibility and confirmed SAR 300 cash prize.');
+  return getSeasonById(row.id);
+}
+
 function ensureSeason() {
   var existing = db.prepare('SELECT * FROM seasons WHERE slug = ?').get(SEASON_SLUG);
-  if (existing) return existing;
+  if (existing) return upgradeLegacySeason(existing);
   var now = nowISO();
   var season = {
     id: uid('season'),
@@ -53,12 +150,12 @@ function ensureSeason() {
     registration_window_end: '',
     season_start_date: '',
     format_summary: '16 captains, 4 groups of 4, top 2 qualify to Quarter-finals, then Semi-finals, then Final. 31 matches total.',
-    prize_title: 'Champions prize',
+    prize_title: DEFAULT_PRIZE_TITLE,
     prize_amount: 'SAR 300',
-    prize_notes: 'Champions only. Independently funded. No runner-up, top scorer, or other prize categories unless explicitly announced later.',
-    prize_confirmed: 0,
-    rules_text: 'Matchday Cup Season 01 is for IISJ Grade 8 and 9 boys only (Indian, born 2009 or later). Captains apply first; selected captains receive a private access code for squad submission. Respect referees, opponents, and schedule. Final rules may be updated by admins before kickoff.',
-    eligibility_text: 'Eligible captains: IISJ students, Grade 8 or 9, Indian, born 2009 or later. Players must also be eligible IISJ Grade 8/9 boys. Guardian awareness/consent is required for registration.',
+    prize_notes: DEFAULT_PRIZE_NOTES,
+    prize_confirmed: 1,
+    rules_text: DEFAULT_RULES,
+    eligibility_text: DEFAULT_ELIGIBILITY,
     schedule_notes: 'Schedule will be published after teams are confirmed.',
     sponsors_json: JSON.stringify([]),
     config_json: JSON.stringify({ adsContextualOnly: true, showAds: false }),
@@ -115,10 +212,12 @@ function seasonConfig(season) {
   return {
     adsContextualOnly: cfg.adsContextualOnly !== false,
     showAds: Boolean(cfg.showAds),
+    applicationsEverOpened: cfg.applicationsEverOpened === true,
+    venue: clean(cfg.venue, 160) || '',
     invitationEnabled: cfg.invitationEnabled !== false,
     invitationHeadline: clean(cfg.invitationHeadline, 120) || 'The inaugural Matchday Cup',
-    invitationTagline: clean(cfg.invitationTagline, 240) || '16 planned teams. 7-a-side football. One champion. A new Matchday tradition begins at IISJ.',
-    invitationNote: clean(cfg.invitationNote, 240) || 'Details are provisional until confirmed by the organiser.'
+    invitationTagline: clean(cfg.invitationTagline, 240) || DEFAULT_INVITATION_TAGLINE,
+    invitationNote: clean(cfg.invitationNote, 240) || DEFAULT_INVITATION_NOTE
   };
 }
 
@@ -133,19 +232,25 @@ function invitationSettings(season) {
 }
 
 function publicSeasonView(season) {
-  ensureSeason();
+  season = ensureSeason();
+  var config = seasonConfig(season);
   var counts = countByStatus(season.id);
   var sponsors = season.show_sponsors ? parseJson(season.sponsors_json, []) : [];
   var announcements = db.prepare("SELECT id, title, body, created_at, updated_at FROM season_announcements WHERE season_id = ? AND published = 1 AND audience = 'public' ORDER BY created_at DESC LIMIT 10").all(season.id);
   var spotsLeft = Math.max(0, Number(season.team_limit || 16) - counts.approved);
   var canApply = Boolean(season.published && season.applications_open && season.status !== 'completed' && season.status !== 'cancelled');
   var invitation = invitationSettings(season);
+  var reference = ageReferenceDate(season);
+  var everOpened = config.applicationsEverOpened || Boolean(season.applications_open) || counts.total > 0;
+  var applicationsPhase = canApply ? 'open'
+    : ((everOpened || ['locked', 'in_progress', 'completed', 'cancelled'].indexOf(season.status) !== -1) ? 'closed' : 'soon');
   return {
     slug: season.slug,
     name: season.name,
     status: season.status,
     published: Boolean(season.published),
     applicationsOpen: Boolean(season.applications_open),
+    applicationsPhase: applicationsPhase,
     captainPortalEnabled: Boolean(season.captain_portal_enabled),
     paymentsEnabled: Boolean(season.payments_enabled),
     showSponsors: Boolean(season.show_sponsors),
@@ -158,13 +263,20 @@ function publicSeasonView(season) {
     registrationWindowStart: season.registration_window_start || '',
     registrationWindowEnd: season.registration_window_end || '',
     seasonStartDate: season.season_start_date || '',
+    venue: config.venue,
     formatSummary: season.format_summary || '',
     tournament: linkedTournamentView(season),
     prize: {
-      title: season.prize_title || 'Champions prize',
-      amount: season.prize_amount || '',
-      notes: season.prize_notes || '',
+      title: season.prize_title || DEFAULT_PRIZE_TITLE,
+      amount: season.prize_amount || 'SAR 300',
+      notes: season.prize_notes || DEFAULT_PRIZE_NOTES,
       confirmed: Boolean(season.prize_confirmed)
+    },
+    eligibility: {
+      maxAge: MAX_AGE,
+      ageReferenceDate: reference.toISOString().slice(0, 10),
+      ageReferenceProvisional: !parseReferenceDate(season.season_start_date),
+      maxDob: maxDobFor(reference)
     },
     rulesText: season.rules_text || '',
     eligibilityText: season.eligibility_text || '',
@@ -201,6 +313,7 @@ function hostSettings(season) {
     registrationWindowStart: season.registration_window_start || '',
     registrationWindowEnd: season.registration_window_end || '',
     seasonStartDate: season.season_start_date || '',
+    venue: seasonConfig(season).venue,
     formatSummary: season.format_summary || '',
     prizeTitle: season.prize_title || '',
     prizeAmount: season.prize_amount || '',
@@ -216,12 +329,17 @@ function hostSettings(season) {
 }
 
 function serializeApplicationForHost(row) {
+  var season = getSeasonById(row.season_id);
+  var dob = parseDateOnly(row.date_of_birth);
   return {
     id: row.id,
     reference: row.reference,
     fullName: row.full_name,
-    grade: row.grade,
-    section: row.section || '',
+    dateOfBirth: row.date_of_birth || '',
+    school: row.school || '',
+    age: dob ? ageOnDate(dob, ageReferenceDate(season)) : null,
+    nationality: row.nationality || '',
+    residenceCity: row.residence_city || '',
     phone: row.phone,
     email: row.email || '',
     guardianName: row.guardian_name || '',
@@ -276,8 +394,9 @@ function getApplicationByReference(seasonId, reference) {
 
 function validateApplication(body, season) {
   var fullName = clean(body.fullName, 80);
-  var gradeRaw = clean(body.grade, 10);
-  var section = clean(body.section, 20);
+  var dateOfBirth = clean(body.dateOfBirth, 10);
+  var school = clean(body.school, 120);
+  var location = validateLocation(body.nationality, body.residenceCity, 'the captain');
   var phone = clean(body.phone, 30);
   var email = clean(body.email, 120);
   var guardianName = clean(body.guardianName, 80);
@@ -289,16 +408,15 @@ function validateApplication(body, season) {
   var guardianConfirmed = body.guardianConfirmed === true;
   var eligibilityConfirmed = body.eligibilityConfirmed === true;
   if (fullName.length < 2) throw httpError(400, 'Enter the captain full name.');
-  var normalizedGrade = gradeRaw.indexOf('9') !== -1 ? '9' : (gradeRaw.indexOf('8') !== -1 ? '8' : '');
-  if (!normalizedGrade) throw httpError(400, 'Captain must be in Grade 8 or Grade 9.');
+  var dob = validateDateOfBirth(dateOfBirth, season, 'the captain');
   if (phone.replace(/[^0-9+]/g,'').length < 7) throw httpError(400, 'Enter a valid captain phone number.');
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw httpError(400, 'Enter a valid email address.');
   if (guardianName.length < 2) throw httpError(400, 'Enter a parent/guardian name.');
   if (guardianPhone.replace(/[^0-9+]/g,'').length < 7) throw httpError(400, 'Enter a valid guardian phone number.');
-  if (!guardianConfirmed) throw httpError(400, 'Parent/guardian awareness/consent confirmation is required.');
+  if (!guardianConfirmed) throw httpError(400, 'Parent/guardian consent confirmation is required.');
   if (!eligibilityConfirmed) throw httpError(400, 'Please confirm the Season 01 eligibility requirements.');
   if (teamName.length < 2) throw httpError(400, 'Enter a team name.');
-  return { fullName: fullName, grade: normalizedGrade, section: section, phone: phone, email: email, guardianName: guardianName, guardianPhone: guardianPhone, guardianConfirmed: 1, teamName: teamName, preferredRole: preferredRole, experience: experience, notes: notes, eligibilityConfirmed: 1 };
+  return { fullName: fullName, dateOfBirth: dob.dateOfBirth, school: school, nationality: location.nationality, residenceCity: location.residenceCity, phone: phone, email: email, guardianName: guardianName, guardianPhone: guardianPhone, guardianConfirmed: 1, teamName: teamName, preferredRole: preferredRole, experience: experience, notes: notes, eligibilityConfirmed: 1 };
 }
 
 function submitApplication(body) {
@@ -316,8 +434,12 @@ function submitApplication(body) {
     season_id: season.id,
     reference: makeReference(),
     full_name: data.fullName,
-    grade: data.grade,
-    section: data.section,
+    date_of_birth: data.dateOfBirth,
+    school: data.school,
+    nationality: data.nationality,
+    residence_city: data.residenceCity,
+    grade: '',
+    section: '',
     phone: data.phone,
     email: data.email,
     guardian_name: data.guardianName,
@@ -342,11 +464,11 @@ function submitApplication(body) {
     created_at: now,
     updated_at: now
   };
-  db.prepare(`INSERT INTO season_applications (id, season_id, reference, full_name, grade, section, phone, email, guardian_name, guardian_phone,
+  db.prepare(`INSERT INTO season_applications (id, season_id, reference, full_name, date_of_birth, school, nationality, residence_city, grade, section, phone, email, guardian_name, guardian_phone,
       guardian_confirmed, team_name, preferred_role, experience, notes, eligibility_confirmed, status, review_note,
       captain_code_hash, captain_code_issued_at, captain_code_expires_at, captain_session_hash, captain_session_expires_at,
       captain_last_login_at, payment_status, payment_note, team_id, created_at, updated_at)
-    VALUES (@id,@season_id,@reference,@full_name,@grade,@section,@phone,@email,@guardian_name,@guardian_phone,
+    VALUES (@id,@season_id,@reference,@full_name,@date_of_birth,@school,@nationality,@residence_city,@grade,@section,@phone,@email,@guardian_name,@guardian_phone,
       @guardian_confirmed,@team_name,@preferred_role,@experience,@notes,@eligibility_confirmed,@status,@review_note,
       @captain_code_hash,@captain_code_issued_at,@captain_code_expires_at,@captain_session_hash,@captain_session_expires_at,
       @captain_last_login_at,@payment_status,@payment_note,@team_id,@created_at,@updated_at)`).run(app);
@@ -371,10 +493,11 @@ function updateSeasonSettings(body, actor) {
   var season = ensureSeason();
   var config = seasonConfig(season);
   var configIn = body.invitation && typeof body.invitation === 'object' ? body.invitation : {};
+  if (body.venue !== undefined) config.venue = clean(body.venue, 160);
   if (configIn.enabled !== undefined) config.invitationEnabled = Boolean(configIn.enabled);
   if (configIn.headline !== undefined) config.invitationHeadline = clean(configIn.headline, 120) || 'The inaugural Matchday Cup';
-  if (configIn.tagline !== undefined) config.invitationTagline = clean(configIn.tagline, 240) || '16 planned teams. 7-a-side football. One champion. A new Matchday tradition begins at IISJ.';
-  if (configIn.note !== undefined) config.invitationNote = clean(configIn.note, 240) || 'Details are provisional until confirmed by the organiser.';
+  if (configIn.tagline !== undefined) config.invitationTagline = clean(configIn.tagline, 240) || DEFAULT_INVITATION_TAGLINE;
+  if (configIn.note !== undefined) config.invitationNote = clean(configIn.note, 240) || DEFAULT_INVITATION_NOTE;
   var linkedPublicCode = season.linked_public_code || '';
   var linkedTournamentId = season.linked_tournament_id || null;
   if (body.linkedPublicCode !== undefined) {
@@ -399,13 +522,13 @@ function updateSeasonSettings(body, actor) {
     show_ads: body.showAds === undefined ? season.show_ads : bool(body.showAds),
     team_limit: Math.max(2, Math.min(64, Number(body.teamLimit || season.team_limit || 16))),
     min_players: Math.max(1, Math.min(30, Number(body.minPlayers || season.min_players || 7))),
-    max_players: Math.max(1, Math.min(30, Number(body.maxPlayers || season.max_players || 9))),
+    max_players: 9,
     application_fee_amount: clean(body.applicationFeeAmount, 40),
     registration_window_start: clean(body.registrationWindowStart, 40),
     registration_window_end: clean(body.registrationWindowEnd, 40),
     season_start_date: clean(body.seasonStartDate, 40),
     format_summary: clean(body.formatSummary, 1000),
-    prize_title: clean(body.prizeTitle, 120) || 'Champions prize',
+    prize_title: clean(body.prizeTitle, 120) || DEFAULT_PRIZE_TITLE,
     prize_amount: clean(body.prizeAmount, 60),
     prize_notes: clean(body.prizeNotes, 500),
     prize_confirmed: body.prizeConfirmed === undefined ? season.prize_confirmed : bool(body.prizeConfirmed),
@@ -418,6 +541,8 @@ function updateSeasonSettings(body, actor) {
     sponsors_json: JSON.stringify(Array.isArray(body.sponsors) ? body.sponsors.slice(0, 20).map(function(s){ return { name: clean(s.name, 60), url: clean(s.url, 200), note: clean(s.note, 120) }; }).filter(function(s){ return s.name; }) : parseJson(season.sponsors_json, [])),
     updated_at: nowISO()
   };
+  config.applicationsEverOpened = config.applicationsEverOpened || Boolean(next.applications_open) || Boolean(season.applications_open);
+  next.config_json = JSON.stringify(config);
   if (next.min_players > next.max_players) throw httpError(400, 'Minimum players cannot be greater than maximum players.');
   db.prepare(`UPDATE seasons SET status=@status,published=@published,applications_open=@applications_open,captain_portal_enabled=@captain_portal_enabled,
       payments_enabled=@payments_enabled,show_sponsors=@show_sponsors,show_ads=@show_ads,team_limit=@team_limit,min_players=@min_players,max_players=@max_players,
@@ -518,7 +643,7 @@ function getOrCreateSquad(applicationId, seasonId) {
 function serializeSquad(app, season) {
   var squad = getOrCreateSquad(app.id, season.id);
   var players = db.prepare('SELECT * FROM season_players WHERE squad_id = ? ORDER BY is_captain DESC, jersey_number IS NULL, jersey_number ASC, created_at ASC').all(squad.id)
-    .map(function(p){ return { id: p.id, fullName: p.full_name, grade: p.grade, section: p.section || '', role: p.role || '', position: p.position || '', jerseyNumber: p.jersey_number, isCaptain: Boolean(p.is_captain), notes: p.notes || '' }; });
+    .map(function(p){ return { id: p.id, fullName: p.full_name, dateOfBirth: p.date_of_birth || '', school: p.school || '', nationality: p.nationality || '', residenceCity: p.residence_city || '', role: p.role || '', position: p.position || '', jerseyNumber: p.jersey_number, isCaptain: Boolean(p.is_captain), notes: p.notes || '' }; });
   return {
     locked: Boolean(squad.locked),
     submittedAt: squad.submitted_at || '',
@@ -590,8 +715,10 @@ function captainPortalView(app, season) {
       reference: app.reference,
       teamName: app.team_name,
       captainName: app.full_name,
-      grade: app.grade,
-      section: app.section || '',
+      dateOfBirth: app.date_of_birth || '',
+      school: app.school || '',
+      nationality: app.nationality || '',
+      residenceCity: app.residence_city || '',
       status: app.status,
       paymentStatus: app.payment_status,
       paymentNote: app.payment_note || ''
@@ -613,23 +740,22 @@ function validateSquadPlayers(players, season, captainName) {
   for (var i = 0; i < players.length; i++) {
     var p = players[i] || {};
     var fullName = clean(p.fullName, 80);
-    var grade = clean(p.grade, 10);
-    var gradeNorm = grade.indexOf('9') !== -1 ? '9' : (grade.indexOf('8') !== -1 ? '8' : '');
-    var section = clean(p.section, 20);
+    var school = clean(p.school, 120);
+    var location = validateLocation(p.nationality, p.residenceCity, fullName);
     var role = clean(p.role, 30);
     var position = clean(p.position, 30);
     var notes = clean(p.notes, 200);
     var jersey = p.jerseyNumber === '' || p.jerseyNumber === null || p.jerseyNumber === undefined ? null : Number(p.jerseyNumber);
     var isCaptain = Boolean(p.isCaptain);
     if (fullName.length < 2) throw httpError(400, 'Every player needs a full name.');
-    if (!gradeNorm) throw httpError(400, 'Player grade must be 8 or 9 (' + fullName + ').');
+    var dob = validateDateOfBirth(p.dateOfBirth, season, fullName);
     if (jersey !== null) {
       if (!Number.isInteger(jersey) || jersey < 0 || jersey > 99) throw httpError(400, 'Jersey number must be 0-99 (' + fullName + ').');
       if (seenJersey.has(jersey)) throw httpError(400, 'Duplicate jersey number: ' + jersey + '.');
       seenJersey.add(jersey);
     }
     if (isCaptain) captainCount++;
-    cleaned.push({ fullName: fullName, grade: gradeNorm, section: section, role: role, position: position, jerseyNumber: jersey, isCaptain: isCaptain ? 1 : 0, notes: notes });
+    cleaned.push({ fullName: fullName, dateOfBirth: dob.dateOfBirth, school: school, nationality: location.nationality, residenceCity: location.residenceCity, role: role, position: position, jerseyNumber: jersey, isCaptain: isCaptain ? 1 : 0, notes: notes });
   }
   if (captainCount !== 1) throw httpError(400, 'Select exactly one captain in the squad list.');
   // ensure captain row exists; if captainName not present, allow but keep selected captain row.
@@ -642,12 +768,12 @@ function saveCaptainSquad(app, season, body) {
   var players = validateSquadPlayers(body.players || [], season, app.full_name);
   var now = nowISO();
   var del = db.prepare('DELETE FROM season_players WHERE squad_id = ?');
-  var ins = db.prepare('INSERT INTO season_players (id, squad_id, full_name, grade, section, role, position, jersey_number, is_captain, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  var ins = db.prepare('INSERT INTO season_players (id, squad_id, full_name, date_of_birth, school, nationality, residence_city, grade, section, role, position, jersey_number, is_captain, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
   transaction(function () {
     del.run(squad.id);
     for (var i = 0; i < players.length; i++) {
       var p = players[i];
-      ins.run(uid('sp'), squad.id, p.fullName, p.grade, p.section, p.role, p.position, p.jerseyNumber, p.isCaptain, p.notes, now);
+      ins.run(uid('sp'), squad.id, p.fullName, p.dateOfBirth, p.school, p.nationality, p.residenceCity, '', '', p.role, p.position, p.jerseyNumber, p.isCaptain, p.notes, now);
     }
     db.prepare('UPDATE season_squads SET submitted_at = COALESCE(submitted_at, ?), updated_at = ? WHERE id = ?').run(now, now, squad.id);
   });
@@ -716,10 +842,12 @@ function deleteAnnouncement(seasonId, id, actor) {
 function updateApplicationFields(id, body, actor) {
   var app = getApplicationById(id);
   if (!app) throw httpError(404, 'Application not found.');
+  var season = ensureSeason();
   var fullName = clean(body.fullName || app.full_name, 80);
-  var grade = clean(body.grade || app.grade, 10);
-  var gradeNorm = grade.indexOf('9') !== -1 ? '9' : (grade.indexOf('8') !== -1 ? '8' : '');
-  if (!gradeNorm) throw httpError(400, 'Grade must be 8 or 9.');
+  var dobRaw = body.dateOfBirth !== undefined ? body.dateOfBirth : app.date_of_birth;
+  var dob = validateDateOfBirth(dobRaw, season, fullName);
+  var school = clean(body.school !== undefined ? body.school : app.school, 120);
+  var location = validateLocation(body.nationality !== undefined ? body.nationality : (app.nationality || 'Indian'), body.residenceCity !== undefined ? body.residenceCity : (app.residence_city || 'Jeddah'), fullName);
   var teamName = clean(body.teamName || app.team_name, 60);
   var phone = clean(body.phone || app.phone, 30);
   var email = clean(body.email !== undefined ? body.email : app.email, 120);
@@ -727,8 +855,8 @@ function updateApplicationFields(id, body, actor) {
   var guardianPhone = clean(body.guardianPhone || app.guardian_phone, 30);
   var note = clean(body.reviewNote !== undefined ? body.reviewNote : app.review_note, 500);
   if (fullName.length < 2 || teamName.length < 2) throw httpError(400, 'Name/team name is too short.');
-  db.prepare('UPDATE season_applications SET full_name=?, grade=?, team_name=?, phone=?, email=?, guardian_name=?, guardian_phone=?, review_note=?, updated_at=? WHERE id=?')
-    .run(fullName, gradeNorm, teamName, phone, email, guardianName, guardianPhone, note, nowISO(), id);
+  db.prepare('UPDATE season_applications SET full_name=?, date_of_birth=?, school=?, nationality=?, residence_city=?, team_name=?, phone=?, email=?, guardian_name=?, guardian_phone=?, review_note=?, updated_at=? WHERE id=?')
+    .run(fullName, dob.dateOfBirth, school, location.nationality, location.residenceCity, teamName, phone, email, guardianName, guardianPhone, note, nowISO(), id);
   logSeasonAudit(app.season_id, actor, 'Application edited', app.reference);
   return getApplicationById(id);
 }
@@ -741,6 +869,15 @@ function seasonAnalytics(seasonId) {
   var lockedSquads = db.prepare("SELECT COUNT(*) AS n FROM season_squads WHERE season_id = ? AND locked = 1").get(seasonId).n;
   var gradeRows = db.prepare("SELECT grade, COUNT(*) AS n FROM season_applications WHERE season_id = ? GROUP BY grade").all(seasonId);
   var paymentRows = db.prepare("SELECT payment_status, COUNT(*) AS n FROM season_applications WHERE season_id = ? GROUP BY payment_status").all(seasonId);
+  var appRows = db.prepare("SELECT date_of_birth FROM season_applications WHERE season_id = ?").all(seasonId);
+  var reference = ageReferenceDate(season);
+  var ageBuckets = {};
+  for (var i = 0; i < appRows.length; i++) {
+    var dob = parseDateOnly(appRows[i].date_of_birth);
+    var age = dob ? ageOnDate(dob, reference) : 'unknown';
+    ageBuckets[age] = (ageBuckets[age] || 0) + 1;
+  }
+  var ageRows = Object.keys(ageBuckets).map(function (age) { return { age: age, n: ageBuckets[age] }; }).sort(function (a, b) { return Number(a.age) - Number(b.age); });
   return {
     applications: counts,
     approvedTeams: counts.approved,
@@ -749,6 +886,7 @@ function seasonAnalytics(seasonId) {
     totalPlayers: totalPlayers,
     submittedSquads: submittedSquads,
     lockedSquads: lockedSquads,
+    byAge: ageRows,
     byGrade: gradeRows,
     payments: paymentRows,
     teamLimit: season.team_limit,
@@ -757,8 +895,8 @@ function seasonAnalytics(seasonId) {
 }
 
 function exportApplicationsCsv(seasonId) {
-  var rows = db.prepare("SELECT reference, full_name, grade, section, phone, email, guardian_name, guardian_phone, team_name, status, payment_status, review_note, created_at FROM season_applications WHERE season_id = ? ORDER BY created_at DESC").all(seasonId);
-  var header = ['reference','full_name','grade','section','phone','email','guardian_name','guardian_phone','team_name','status','payment_status','review_note','created_at'];
+  var rows = db.prepare("SELECT reference, full_name, date_of_birth, school, nationality, residence_city, phone, email, guardian_name, guardian_phone, team_name, status, payment_status, review_note, created_at FROM season_applications WHERE season_id = ? ORDER BY created_at DESC").all(seasonId);
+  var header = ['reference','full_name','date_of_birth','school','nationality','residence_city','phone','email','guardian_name','guardian_phone','team_name','status','payment_status','review_note','created_at'];
   function esc(v){ v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g,'""') + '"' : v; }
   var lines = [header.join(',')];
   for (var i=0;i<rows.length;i++){ var r=rows[i]; lines.push(header.map(function(k){ return esc(r[k]); }).join(',')); }
