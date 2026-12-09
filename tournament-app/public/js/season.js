@@ -66,8 +66,8 @@ function renderSeasonPage(s) {
     <main id="main">
       <section class="public-hero shell">
         <div class="row gap-8 wrap">
-          ${seasonStatusBadge(s.status)}
-          ${s.published ? '<span class="badge approved">Published</span>' : '<span class="badge pending">Draft</span>'}
+          ${s.published ? seasonStatusBadge(s.status) : '<span class="badge pending">Coming soon</span>'}
+          ${s.published ? '<span class="badge approved">Published</span>' : ''}
           <span class="badge">Season 01</span>
         </div>
         <h1>${esc(s.name)}</h1>
@@ -81,7 +81,9 @@ function renderSeasonPage(s) {
           ${s.canApply
             ? `<a class="btn btn-primary btn-sm" href="#/season/${SEASON_SLUG}/apply">Apply as captain</a>`
             : '<span class="btn btn-ghost btn-sm" aria-disabled="true">Applications closed</span>'}
-          <a class="btn btn-ghost btn-sm" href="#/season/${SEASON_SLUG}/captain">${icon('key')} Captain portal</a>
+          ${s.captainPortalEnabled
+            ? `<a class="btn btn-ghost btn-sm" href="#/season/${SEASON_SLUG}/captain">${icon('key')} Captain portal</a>`
+            : '<span class="btn btn-ghost btn-sm" aria-disabled="true">Captain portal opens soon</span>'}
         </div>
       </section>
 

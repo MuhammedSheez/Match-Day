@@ -373,7 +373,21 @@ async function hydrateSeasonInvite() {
   const apply = section.querySelector('[data-season-apply]');
   const portal = section.querySelector('[data-season-portal]');
   const explore = section.querySelector('[data-season-explore]');
-  if (portal) portal.href = '#/season/' + slug + '/captain';
+  if (portal) {
+    if (season.captainPortalEnabled) {
+      portal.href = '#/season/' + slug + '/captain';
+      portal.innerHTML = icon('key') + " Enter Captain's Portal";
+      portal.classList.remove('is-closed');
+      portal.removeAttribute('aria-disabled');
+      portal.removeAttribute('title');
+    } else {
+      portal.href = '#/season/' + slug;
+      portal.innerHTML = icon('key') + ' Captain portal opens soon';
+      portal.classList.add('is-closed');
+      portal.removeAttribute('aria-disabled');
+      portal.title = 'The captain portal opens when the organizer enables it.';
+    }
+  }
   if (explore) explore.href = '#/season/' + slug;
 
   let label = 'Season 01';
