@@ -16,9 +16,19 @@
   <a class="skip-link" href="#main">Skip to content</a>
   <div class="page-glow" aria-hidden="true"></div>
   <div id="app">
-    <div class="boot">
-      <div class="boot-mark">M</div>
-      <p>Loading Matchday…</p>
+    <div class="boot" role="status" aria-live="polite">
+      <div class="loader-scene" aria-hidden="true">
+        <span class="loader-aura"></span>
+        <span class="loader-orbit loader-orbit-a"></span>
+        <span class="loader-orbit loader-orbit-b"></span>
+        <span class="loader-shadow"></span>
+        <span class="loader-ball"><span class="loader-ball-mark">M</span></span>
+      </div>
+      <div class="boot-copy">
+        <span class="boot-kicker">MATCHDAY / TOURNAMENT HQ</span>
+        <p>Loading Matchday…</p>
+        <span class="loader-progress" aria-hidden="true"><i></i></span>
+      </div>
     </div>
   </div>
   <div id="modal-root"></div>
