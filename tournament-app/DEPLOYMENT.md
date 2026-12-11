@@ -28,7 +28,7 @@ Locally nothing changed: the app uses `data/matchday.db` directly and needs no n
 - `@vercel/blob` is listed in `package.json`.
 - The app detects `VERCEL=1` automatically and switches storage modes.
 
-Set `SNAPSHOT_SECRET` in **Settings → Environment Variables** to a long random value and redeploy. Keep it stable: it is the key that decrypts existing snapshots. The app fails closed when a remote deployment has no dedicated snapshot secret, so rotating the Blob token cannot silently make old snapshots unreadable.
+Set `SNAPSHOT_SECRET` in **Settings → Environment Variables** to a long random value and redeploy. Keep it stable: it is the key that decrypts existing snapshots. Until that dedicated secret is configured, the app can use the Blob deployment token for backwards compatibility; rotating that token can then make old snapshots unreadable.
 
 Set `SEASON_HOST_CODE_HASH` to the SHA-256 hash of the private Season 01 host code, and set `SEASON_ADMIN_KEY` to a separate long random emergency key. Do not commit either secret or the raw host code. Production demo data seeding is disabled unless `SEED_DEMO=1` is explicitly set.
 

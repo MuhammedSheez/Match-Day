@@ -361,13 +361,16 @@ async function currentEtag() {
 }
 
 function snapshotSecret() {
-  return process.env.SNAPSHOT_SECRET || '';
+  return process.env.SNAPSHOT_SECRET
+    || process.env.BLOB_READ_WRITE_TOKEN
+    || process.env.VERCEL_OIDC_TOKEN
+    || '';
 }
 
 function deriveSnapshotKey(salt) {
   const secret = snapshotSecret();
   if (!secret) {
-    throw new Error('Snapshot encryption needs SNAPSHOT_SECRET in the environment.');
+    throw new Error('Snapshot encryption needs SNAPSHOT_SECRET or BLOB_READ_WRITE_TOKEN in the environment.');
   }
   return Buffer.from(crypto.hkdfSync('sha256', secret, salt, 'matchday-snapshot-v1', 32));
 }
