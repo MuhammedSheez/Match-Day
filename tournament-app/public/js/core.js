@@ -745,20 +745,17 @@ function downloadICS(match, tournamentName) {
 function bootScreen(message, compact = false) {
   if (compact) {
     return `<div class="boot-inline" role="status" aria-live="polite">
-      <span class="loader-mini" aria-hidden="true"><span></span></span>
+      <img class="loader-mini" src="/favicon.svg" alt="" aria-hidden="true">
       <span>${esc(message)}</span>
     </div>`;
   }
   return `<div class="boot" role="status" aria-live="polite">
-    <div class="loader-scene" aria-hidden="true">
-      <span class="loader-aura"></span>
-      <span class="loader-orbit loader-orbit-a"></span>
-      <span class="loader-orbit loader-orbit-b"></span>
-      <span class="loader-shadow"></span>
-      <span class="loader-ball"><span class="loader-ball-mark">M</span></span>
+    <div class="loader-brand" aria-label="Matchday">
+      <span class="loader-logo-wrap"><img class="loader-logo" src="/favicon.svg" alt=""></span>
+      <span class="loader-wordmark">Matchday</span>
     </div>
     <div class="boot-copy">
-      <span class="boot-kicker">MATCHDAY / TOURNAMENT HQ</span>
+      <span class="loader-slogan">Where Every Game Matters.</span>
       <p>${esc(message)}</p>
       <span class="loader-progress" aria-hidden="true"><i></i></span>
     </div>
