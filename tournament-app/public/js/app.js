@@ -5,6 +5,9 @@
    ========================================================================== */
 
 const LANDING_SECTIONS = new Set(['features', 'how', 'demo', 'create', 'join']);
+const SPLASH_MIN_DURATION = 5200;
+const splashStartedAt = performance.now();
+let splashReleased = false;
 
 function setTitle(text) {
   document.title = text ? `${text} — Matchday` : 'Matchday — Run the tournament, not the group chat';
@@ -306,7 +309,9 @@ document.addEventListener('keydown', (event) => {
 window.addEventListener('hashchange', () => {
   if (hasModal() && !state.keepModal) closeAllModals();
   state.keepModal = false;
-  routeHash();
+  // Keep the first-screen splash visible for its full presentation. The
+  // latest hash is read when the splash releases, so back/forward still works.
+  if (splashReleased) routeHash();
 });
 
 window.addEventListener('DOMContentLoaded', () => {
@@ -321,6 +326,12 @@ window.addEventListener('DOMContentLoaded', () => {
       main.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
     });
   }
-  routeHash();
-  setInterval(refreshCountdowns, 30000);
+  const releaseSplash = () => {
+    if (splashReleased) return;
+    splashReleased = true;
+    routeHash();
+    setInterval(refreshCountdowns, 30000);
+  };
+  const remaining = Math.max(0, SPLASH_MIN_DURATION - (performance.now() - splashStartedAt));
+  window.setTimeout(releaseSplash, remaining);
 });
