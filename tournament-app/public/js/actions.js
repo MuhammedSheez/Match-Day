@@ -17,10 +17,8 @@ function applyHostView(payload, options = {}) {
 
 async function seasonAdminApi(path, options) {
   const seasonHost = state.seasonHostCode || localStorage.getItem(LS.seasonHost) || '';
-  const tournamentHost = state.hostCode || localStorage.getItem(LS.host) || '';
-  const host = seasonHost || tournamentHost;
-  if (!host) throw new Error('Open the Season 01 host board or a tournament host dashboard first.');
-  const authHeaders = seasonHost ? { 'x-season-host-code': seasonHost } : { 'x-host-code': tournamentHost };
+  if (!seasonHost) throw new Error('Open the private Season 01 host board first.');
+  const authHeaders = { 'x-season-host-code': seasonHost };
   return api(path, Object.assign({}, options, { headers: Object.assign(authHeaders, (options && options.headers) || {}) }));
 }
 
@@ -51,15 +49,15 @@ function openCredentialsModal(hostCode, publicCode, name) {
     <div class="code-list">
       <div class="code-row">
         <div><div class="code-label">Host code · private</div><span class="code">${esc(hostCode)}</span></div>
-        <button type="button" class="btn-icon" data-action="copy" data-copy="${esc(hostCode)}" title="Copy host code">${icon('copy')}</button>
+        <button type="button" class="btn-icon" data-action="copy" data-copy="${esc(hostCode)}" title="Copy host code" aria-label="Copy host code">${icon('copy')}</button>
       </div>
       <div class="code-row">
         <div><div class="code-label">Public code</div><span class="code">${esc(publicCode)}</span></div>
-        <button type="button" class="btn-icon" data-action="copy" data-copy="${esc(publicCode)}" title="Copy public code">${icon('copy')}</button>
+        <button type="button" class="btn-icon" data-action="copy" data-copy="${esc(publicCode)}" title="Copy public code" aria-label="Copy public code">${icon('copy')}</button>
       </div>
       <div class="code-row">
         <div><div class="code-label">Captain invite</div><span class="small muted">${esc(location.origin)}/#/join/${esc(publicCode)}</span></div>
-        <button type="button" class="btn-icon" data-action="copy" data-copy="${esc(`${location.origin}/#/join/${publicCode}`)}" title="Copy invite link">${icon('link')}</button>
+        <button type="button" class="btn-icon" data-action="copy" data-copy="${esc(`${location.origin}/#/join/${publicCode}`)}" title="Copy invite link" aria-label="Copy captain invite link">${icon('link')}</button>
       </div>
     </div>`,
     footer: `<button type="button" class="btn btn-primary" data-close-modal>Open my dashboard</button>`
@@ -199,6 +197,34 @@ async function exportBackup() {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(link.href), 2000);
   toast('Backup downloaded', 'success');
+}
+
+async function exportSeasonCsv() {
+  const seasonHost = state.seasonHostCode || localStorage.getItem(LS.seasonHost) || '';
+  if (!seasonHost) {
+    toast('Open the private Season 01 host board first.', 'error');
+    return;
+  }
+  const headers = { 'x-season-host-code': seasonHost };
+  const response = await fetch('/api/season/admin/export', { headers });
+  if (!response.ok) {
+    let message = 'Could not export the applications.';
+    try {
+      const data = await response.json();
+      if (data && data.error) message = data.error;
+    } catch { /* keep default */ }
+    toast(message, 'error');
+    return;
+  }
+  const blob = await response.blob();
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = 'season-01-applications.csv';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+  toast('Applications exported', 'success');
 }
 
 async function demoHost() {

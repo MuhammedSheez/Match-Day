@@ -484,15 +484,15 @@ function hostSettingsTab(view) {
           <div class="code-list">
             <div class="code-row">
               <div><div class="code-label">Host code · private</div><span class="code">${esc(tournament.hostCode)}</span></div>
-              <button type="button" class="btn-icon" data-action="copy" data-copy="${esc(tournament.hostCode)}" title="Copy host code">${icon('copy')}</button>
+              <button type="button" class="btn-icon" data-action="copy" data-copy="${esc(tournament.hostCode)}" title="Copy host code" aria-label="Copy private host code">${icon('copy')}</button>
             </div>
             <div class="code-row">
               <div><div class="code-label">Public code</div><span class="code">${esc(tournament.publicCode)}</span></div>
-              <button type="button" class="btn-icon" data-action="copy" data-copy="${esc(tournament.publicCode)}" title="Copy public code">${icon('copy')}</button>
+              <button type="button" class="btn-icon" data-action="copy" data-copy="${esc(tournament.publicCode)}" title="Copy public code" aria-label="Copy public code">${icon('copy')}</button>
             </div>
             <div class="code-row">
               <div><div class="code-label">Public page</div><span class="small muted">Anyone can view</span></div>
-              <a class="btn-icon" href="#/t/${encodeURIComponent(tournament.publicCode)}" target="_blank" rel="noopener" title="Open public page">${icon('external')}</a>
+              <a class="btn-icon" href="#/t/${encodeURIComponent(tournament.publicCode)}" target="_blank" rel="noopener" title="Open public page" aria-label="Open public tournament page in a new tab">${icon('external')}</a>
             </div>
           </div>
           <div class="stack" style="gap:8px;margin-top:14px">

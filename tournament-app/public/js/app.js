@@ -149,6 +149,17 @@ document.addEventListener('click', async (event) => {
   const menuItem = event.target.closest('.nav-more-panel a, .nav-more-panel button');
   if (menuItem) closeNavMenus();
 
+  const exportEl = event.target.closest('[data-export]');
+  if (exportEl) {
+    event.preventDefault();
+    try {
+      await exportSeasonCsv();
+    } catch (err) {
+      toast(err.message || 'Could not export the applications.', 'error');
+    }
+    return;
+  }
+
   const actionEl = event.target.closest('[data-action]');
   if (actionEl) {
     const tag = actionEl.tagName.toLowerCase();
@@ -299,6 +310,17 @@ window.addEventListener('hashchange', () => {
 });
 
 window.addEventListener('DOMContentLoaded', () => {
+  const skip = document.querySelector('.skip-link');
+  if (skip) {
+    skip.addEventListener('click', (event) => {
+      event.preventDefault();
+      const main = document.getElementById('main');
+      if (!main) return;
+      main.focus({ preventScroll: true });
+      const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      main.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+    });
+  }
   routeHash();
   setInterval(refreshCountdowns, 30000);
 });

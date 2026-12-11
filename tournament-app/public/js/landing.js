@@ -42,7 +42,7 @@ function renderLanding(options = {}) {
       </nav>
     </header>
 
-    <main id="main">
+    <main id="main" tabindex="-1">
       <section class="hero shell">
         <div class="reveal">
           <span class="eyebrow"><span class="dot"></span> Tournament operations, sorted</span>
@@ -311,7 +311,37 @@ function renderLanding(options = {}) {
   }
 
   setupLandingReveals();
+  setupHeroMotion();
   hydrateSeasonInvite();
+}
+
+/* Pointer-driven parallax for the fixture board. Disabled for touch and
+   reduced-motion users, and throttled to one frame at a time. */
+function setupHeroMotion() {
+  const hero = app.querySelector('.hero');
+  const board = hero && hero.querySelector('.hero-board');
+  if (!hero || !board) return;
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+
+  let frame = 0;
+  hero.addEventListener('pointermove', (event) => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      const rect = hero.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const px = (event.clientX - rect.left) / rect.width - 0.5;
+      const py = (event.clientY - rect.top) / rect.height - 0.5;
+      board.style.setProperty('--hb-ry', (px * 7).toFixed(2) + 'deg');
+      board.style.setProperty('--hb-rx', (-py * 6).toFixed(2) + 'deg');
+    });
+  }, { passive: true });
+
+  hero.addEventListener('pointerleave', () => {
+    board.style.setProperty('--hb-ry', '0deg');
+    board.style.setProperty('--hb-rx', '0deg');
+  });
 }
 
 /* --------------------------------------------------------------------------

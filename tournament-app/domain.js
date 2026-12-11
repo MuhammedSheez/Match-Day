@@ -908,7 +908,10 @@ function updateMatch(tournament, match, body) {
     || scoreB !== match.score_b
     || penaltyA !== match.penalty_a
     || penaltyB !== match.penalty_b
-    || status !== match.status;
+    || status !== match.status
+    || teamA !== match.team_a_id
+    || teamB !== match.team_b_id
+    || groupName !== match.group_name;
   if (match.status === 'finished' && resultChanged && body.acknowledgeResult !== true) {
     throw httpError(409, 'This match already has a recorded result. Confirm the change before overwriting it.');
   }

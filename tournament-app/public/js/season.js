@@ -6,6 +6,7 @@
 
 const SEASON_SLUG = 'season-01';
 const CAPTAIN_TOKEN_KEY = 'matchday.seasonCaptainToken';
+let seasonAdminToken = 0;
 
 function seasonHeader(s, extraActions) {
   return `<header class="site-header">
@@ -68,7 +69,7 @@ function renderSeasonPage(s) {
 
   app.innerHTML = `
     ${seasonHeader(s, s.canApply ? `<a class="btn btn-primary btn-sm" href="#/season/${SEASON_SLUG}/apply">Apply as captain</a>` : '')}
-    <main id="main">
+    <main id="main" tabindex="-1">
       <section class="public-hero shell">
         <div class="row gap-8 wrap">
           ${s.published ? seasonStatusBadge(s.status) : '<span class="badge pending">Coming soon</span>'}
@@ -184,7 +185,7 @@ async function renderSeasonApply() {
   }
   app.innerHTML = `
     ${seasonHeader(season)}
-    <main id="main" class="shell" style="padding:28px 0 60px;max-width:900px">
+    <main id="main" class="shell" tabindex="-1" style="padding:28px 0 60px;max-width:900px">
       <div class="row gap-8 wrap" style="margin-bottom:14px"><a class="link small" href="#/season/${SEASON_SLUG}">&larr; Season 01</a></div>
       <div class="section-head">
         <div><span class="kicker">Captain application</span><h1 style="margin-top:10px">Apply for Matchday Cup — Season 01</h1></div>
@@ -273,8 +274,8 @@ function captainSquadRow(p, i, locked) {
     <input name="p_school_${i}" placeholder="School" value="${esc(p.school || '')}" maxlength="120" ${dis}>
     <input name="p_pos_${i}" placeholder="Position" value="${esc(p.position || p.role || '')}" maxlength="30" ${dis}>
     <input name="p_jersey_${i}" placeholder="#" value="${p.jerseyNumber == null ? '' : esc(p.jerseyNumber)}" maxlength="2" inputmode="numeric" ${dis}>
-    <input type="radio" name="p_captain" value="${i}" ${p.isCaptain ? 'checked' : ''} title="Captain" ${dis}>
-    ${locked ? '<span></span>' : '<button type="button" class="btn-icon" data-action="season-remove-player" title="Remove">&times;</button>'}
+    <input type="radio" name="p_captain" value="${i}" ${p.isCaptain ? 'checked' : ''} title="Captain" aria-label="Team captain" ${dis}>
+    ${locked ? '<span></span>' : '<button type="button" class="btn-icon" data-action="season-remove-player" title="Remove player" aria-label="Remove player">&times;</button>'}
   </div>`;
 }
 
@@ -331,7 +332,7 @@ function renderCaptainPortal(portal, token) {
     : '<p class="small muted">No announcements yet.</p>';
 
   app.innerHTML = `${seasonHeader(s)}
-    <main id="main" class="shell" style="padding:28px 0 60px">
+    <main id="main" class="shell" tabindex="-1" style="padding:28px 0 60px">
       <div class="row gap-8 wrap" style="margin-bottom:14px"><a class="link small" href="#/season/${SEASON_SLUG}">&larr; Season 01</a></div>
       <div class="public-hero" style="padding:0 0 10px">
         <div class="row gap-8 wrap"><span class="badge approved">Approved captain</span><span class="badge">${esc(c.reference)}</span></div>
@@ -433,12 +434,12 @@ async function renderSeasonHost(slug = SEASON_SLUG) {
         <button type="button" class="btn btn-ghost btn-sm" data-action="season-host-logout">${icon('logout')} Sign out</button>
       </div>
     </header>
-    <main class="season-host-main">
+    <main class="season-host-main" id="main" tabindex="-1">
       <div class="season-host-intro">
         <div><span class="kicker">Private control board</span><h1>Matchday Cup — Season 01</h1><p>Everything for applications, captains, squads, announcements and tournament readiness.</p></div>
         <a class="btn btn-ghost btn-sm" href="#/season/season-01">${icon('external')} Public Season 01 page</a>
       </div>
-      <div id="season-host-admin-wrap">${bootScreen('Loading Season 01 board…')}</div>
+      <div id="season-host-admin-wrap">${bootScreen('Loading Season 01 board…', true)}</div>
     </main>
   </div>`;
   await renderSeasonHostAdmin();
@@ -448,10 +449,13 @@ async function renderSeasonHostAdmin() {
   const code = state.seasonHostCode || localStorage.getItem(LS.seasonHost) || '';
   const wrap = document.getElementById('season-host-admin-wrap');
   if (!code || !wrap) return;
+  const token = ++seasonAdminToken;
   try {
     const data = await api('/season/admin', { headers: { 'x-season-host-code': code } });
+    if (token !== seasonAdminToken || !wrap.isConnected) return;
     wrap.innerHTML = hostSeasonAdminHTML(data.season);
   } catch (err) {
+    if (token !== seasonAdminToken || !wrap.isConnected) return;
     state.seasonHostCode = '';
     localStorage.removeItem(LS.seasonHost);
     renderSeasonHostLogin('That Season 01 host code is not valid. Enter it again.');
@@ -459,25 +463,7 @@ async function renderSeasonHostAdmin() {
 }
 
 async function refreshSeasonAdminUI() {
-  if (document.getElementById('season-host-admin-wrap')) return renderSeasonHostAdmin();
-  return renderHostSeasonAdmin();
-}
-
-async function renderHostSeasonAdmin() {
-  const hostCode = state.hostCode || localStorage.getItem(LS.host) || '';
-  if (!hostCode) {
-    toast('Open a host dashboard first.', 'error');
-    return;
-  }
-  const wrap = document.getElementById('host-season-wrap');
-  if (!wrap) return;
-  wrap.innerHTML = bootScreen('Loading Season 01 admin…', true);
-  try {
-    const data = await api('/season/admin', { headers: { 'x-host-code': hostCode } });
-    wrap.innerHTML = hostSeasonAdminHTML(data.season);
-  } catch (err) {
-    wrap.innerHTML = errorScreen('Season admin unavailable', err.message || 'Could not load Season 01 admin.');
-  }
+  return renderSeasonHostAdmin();
 }
 
 function statTile(label, value) {

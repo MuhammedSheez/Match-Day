@@ -276,6 +276,7 @@ function openDatabase() {
     CREATE INDEX IF NOT EXISTS idx_activity_tournament ON activity_log(tournament_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_season_apps_season ON season_applications(season_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_season_apps_status ON season_applications(season_id, status);
+    CREATE INDEX IF NOT EXISTS idx_season_apps_session ON season_applications(captain_session_hash);
     CREATE INDEX IF NOT EXISTS idx_season_players_squad ON season_players(squad_id);
     CREATE INDEX IF NOT EXISTS idx_season_announcements_season ON season_announcements(season_id, created_at);
   `);
@@ -360,16 +361,13 @@ async function currentEtag() {
 }
 
 function snapshotSecret() {
-  return process.env.SNAPSHOT_SECRET
-    || process.env.BLOB_READ_WRITE_TOKEN
-    || process.env.VERCEL_OIDC_TOKEN
-    || '';
+  return process.env.SNAPSHOT_SECRET || '';
 }
 
 function deriveSnapshotKey(salt) {
   const secret = snapshotSecret();
   if (!secret) {
-    throw new Error('Snapshot encryption needs SNAPSHOT_SECRET or BLOB_READ_WRITE_TOKEN in the environment.');
+    throw new Error('Snapshot encryption needs SNAPSHOT_SECRET in the environment.');
   }
   return Buffer.from(crypto.hkdfSync('sha256', secret, salt, 'matchday-snapshot-v1', 32));
 }
@@ -492,9 +490,16 @@ function snapshotVersionOf(entry) {
 
 function writeDatabaseFile(buffer) {
   ensureDir();
-  const tempPath = `${dbPath}.download`;
-  fs.writeFileSync(tempPath, buffer);
-  fs.renameSync(tempPath, dbPath);
+  // Unique temp file per write: two concurrent refreshes must never rename
+  // each other's bytes over the live database.
+  const tempPath = `${dbPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tempPath, buffer);
+    fs.renameSync(tempPath, dbPath);
+  } catch (err) {
+    try { if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath); } catch { /* best effort */ }
+    throw err;
+  }
 }
 
 async function downloadLatestSnapshot() {
@@ -579,6 +584,16 @@ function ready() {
  * list operation on every request. Writers always force a fresh listing.
  */
 async function refresh(options = {}) {
+  // Serialise refreshes process-wide. Without this, a reader could swap the
+  // database file mid-write and lose committed changes (or corrupt /tmp).
+  const run = refreshChain.then(() => refreshUnlocked(options));
+  refreshChain = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+let refreshChain = Promise.resolve();
+
+async function refreshUnlocked(options = {}) {
   if (!REMOTE || !realDb) return false;
   const force = options.force === true;
 

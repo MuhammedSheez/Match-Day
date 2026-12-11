@@ -27,6 +27,11 @@ function roundRobin(ids) {
 function seedDemo() {
   const count = db.prepare('SELECT COUNT(*) AS n FROM tournaments').get().n;
   if (count > 0) return false;
+  // Never mint demo tournaments or guessable demo credentials on a hosted
+  // deployment unless explicitly requested. A production database that has
+  // intentionally been emptied must stay empty.
+  const hosted = process.env.VERCEL || process.env.NODE_ENV === 'production';
+  if (hosted && process.env.SEED_DEMO !== '1') return false;
 
   const now = new Date();
   const iso = (ms) => new Date(ms).toISOString();

@@ -85,6 +85,17 @@ const DEFAULT_INVITATION_NOTE = 'Venue, dates, registration fees and physical pr
 function sha256(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
 }
+/* Constant-time comparison for secrets. Hashing both sides first guarantees
+   equal-length buffers, so the comparison never leaks a length or prefix. */
+function safeEqual(a, b) {
+  var left = crypto.createHash('sha256').update(String(a == null ? '' : a)).digest();
+  var right = crypto.createHash('sha256').update(String(b == null ? '' : b)).digest();
+  try {
+    return crypto.timingSafeEqual(left, right);
+  } catch (e) {
+    return false;
+  }
+}
 function randomCode(len) {
   len = len || 8;
   var out = '';
@@ -483,15 +494,12 @@ function submitApplication(body) {
 function requireSeasonAdmin(req) {
   var key = process.env.SEASON_ADMIN_KEY;
   var provided = clean(req.headers['x-season-admin-key'], 200);
-  if (key && provided && provided === key) return { actor: 'admin-key' };
+  if (key && provided && safeEqual(provided, key)) return { actor: 'admin-key' };
   var seasonHostCode = clean(req.headers['x-season-host-code'], 80).toUpperCase();
-  if (seasonHostCode && sha256(seasonHostCode) === SEASON_HOST_CODE_HASH) return { actor: 'season-host' };
-  var hostCode = clean(req.headers['x-host-code'], 40).toUpperCase();
-  if (hostCode) {
-    var t = db.prepare('SELECT id, name FROM tournaments WHERE host_code = ?').get(hostCode);
-    if (t) return { actor: 'host:' + t.id };
-  }
-  throw httpError(401, 'Admin access required. Open this from a host dashboard session.');
+  if (seasonHostCode && safeEqual(sha256(seasonHostCode), SEASON_HOST_CODE_HASH)) return { actor: 'season-host' };
+  // Deliberately no tournament-host fallback: a public tournament host code
+  // must never grant access to Season 01 applications or applicant PII.
+  throw httpError(401, 'Season 01 host access required. Sign in through the private Season 01 host board.');
 }
 
 function updateSeasonSettings(body, actor) {
@@ -525,9 +533,9 @@ function updateSeasonSettings(body, actor) {
     payments_enabled: body.paymentsEnabled === undefined ? season.payments_enabled : bool(body.paymentsEnabled),
     show_sponsors: body.showSponsors === undefined ? season.show_sponsors : bool(body.showSponsors),
     show_ads: body.showAds === undefined ? season.show_ads : bool(body.showAds),
-    team_limit: Math.max(2, Math.min(64, Number(body.teamLimit || season.team_limit || 16))),
-    min_players: Math.max(1, Math.min(30, Number(body.minPlayers || season.min_players || 7))),
-    max_players: 9,
+    team_limit: Number(body.teamLimit === undefined ? (season.team_limit || 16) : body.teamLimit),
+    min_players: Number(body.minPlayers === undefined ? (season.min_players || 7) : body.minPlayers),
+    max_players: Number(body.maxPlayers === undefined ? (season.max_players || 9) : body.maxPlayers),
     application_fee_amount: clean(body.applicationFeeAmount, 40),
     registration_window_start: clean(body.registrationWindowStart, 40),
     registration_window_end: clean(body.registrationWindowEnd, 40),
@@ -548,6 +556,9 @@ function updateSeasonSettings(body, actor) {
   };
   config.applicationsEverOpened = config.applicationsEverOpened || Boolean(next.applications_open) || Boolean(season.applications_open);
   next.config_json = JSON.stringify(config);
+  if (!Number.isInteger(next.team_limit) || next.team_limit < 2 || next.team_limit > 64) throw httpError(400, 'Team limit must be a whole number between 2 and 64.');
+  if (!Number.isInteger(next.min_players) || next.min_players < 1 || next.min_players > 30) throw httpError(400, 'Minimum players must be a whole number between 1 and 30.');
+  if (next.max_players !== 9) next.max_players = 9;
   if (next.min_players > next.max_players) throw httpError(400, 'Minimum players cannot be greater than maximum players.');
   db.prepare(`UPDATE seasons SET status=@status,published=@published,applications_open=@applications_open,captain_portal_enabled=@captain_portal_enabled,
       payments_enabled=@payments_enabled,show_sponsors=@show_sponsors,show_ads=@show_ads,team_limit=@team_limit,min_players=@min_players,max_players=@max_players,
@@ -612,7 +623,7 @@ function captainLogin(body) {
   if (!app || !app.captain_code_hash) throw httpError(401, 'Invalid reference or access code.');
   if (app.status !== 'approved') throw httpError(403, 'This application is not approved for captain access.');
   if (app.captain_code_expires_at && new Date(app.captain_code_expires_at).getTime() < Date.now()) throw httpError(401, 'This access code has expired. Contact the organizer.');
-  if (sha256(code) !== app.captain_code_hash) throw httpError(401, 'Invalid reference or access code.');
+  if (!safeEqual(sha256(code), app.captain_code_hash)) throw httpError(401, 'Invalid reference or access code.');
   var sessionToken = 'SCS_' + randomCode(6) + '-' + randomCode(6) + '-' + randomCode(6);
   var sessionHash = sha256(sessionToken);
   var expires = new Date(Date.now() + 1000*60*60*24*14).toISOString();
@@ -635,8 +646,12 @@ function requireCaptain(req) {
   return { app: app, season: season };
 }
 
+function getSquad(applicationId) {
+  return db.prepare('SELECT * FROM season_squads WHERE application_id = ?').get(applicationId) || null;
+}
+
 function getOrCreateSquad(applicationId, seasonId) {
-  var squad = db.prepare('SELECT * FROM season_squads WHERE application_id = ?').get(applicationId);
+  var squad = getSquad(applicationId);
   if (squad) return squad;
   var now = nowISO();
   var id = uid('squad');
@@ -645,14 +660,18 @@ function getOrCreateSquad(applicationId, seasonId) {
   return db.prepare('SELECT * FROM season_squads WHERE id = ?').get(id);
 }
 
+/* Read-only: a GET must never create rows (it would be lost on serverless
+   storage and fails on a read-only filesystem). The row is created on save. */
 function serializeSquad(app, season) {
-  var squad = getOrCreateSquad(app.id, season.id);
-  var players = db.prepare('SELECT * FROM season_players WHERE squad_id = ? ORDER BY is_captain DESC, jersey_number IS NULL, jersey_number ASC, created_at ASC').all(squad.id)
-    .map(function(p){ return { id: p.id, fullName: p.full_name, dateOfBirth: p.date_of_birth || '', school: p.school || '', nationality: p.nationality || '', residenceCity: p.residence_city || '', role: p.role || '', position: p.position || '', jerseyNumber: p.jersey_number, isCaptain: Boolean(p.is_captain), notes: p.notes || '' }; });
+  var squad = getSquad(app.id);
+  var players = squad
+    ? db.prepare('SELECT * FROM season_players WHERE squad_id = ? ORDER BY is_captain DESC, jersey_number IS NULL, jersey_number ASC, created_at ASC').all(squad.id)
+      .map(function(p){ return { id: p.id, fullName: p.full_name, dateOfBirth: p.date_of_birth || '', school: p.school || '', nationality: p.nationality || '', residenceCity: p.residence_city || '', role: p.role || '', position: p.position || '', jerseyNumber: p.jersey_number, isCaptain: Boolean(p.is_captain), notes: p.notes || '' }; })
+    : [];
   return {
-    locked: Boolean(squad.locked),
-    submittedAt: squad.submitted_at || '',
-    updatedAt: squad.updated_at,
+    locked: squad ? Boolean(squad.locked) : false,
+    submittedAt: squad ? (squad.submitted_at || '') : '',
+    updatedAt: squad ? squad.updated_at : '',
     minPlayers: Number(season.min_players || 7),
     maxPlayers: Number(season.max_players || 9),
     players: players
@@ -860,6 +879,10 @@ function updateApplicationFields(id, body, actor) {
   var guardianPhone = clean(body.guardianPhone || app.guardian_phone, 30);
   var note = clean(body.reviewNote !== undefined ? body.reviewNote : app.review_note, 500);
   if (fullName.length < 2 || teamName.length < 2) throw httpError(400, 'Name/team name is too short.');
+  if (phone.replace(/[^0-9+]/g,'').length < 7) throw httpError(400, 'Enter a valid captain phone number.');
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw httpError(400, 'Enter a valid email address.');
+  if (guardianName.length < 2) throw httpError(400, 'Enter a parent/guardian name.');
+  if (guardianPhone.replace(/[^0-9+]/g,'').length < 7) throw httpError(400, 'Enter a valid guardian phone number.');
   db.prepare('UPDATE season_applications SET full_name=?, date_of_birth=?, school=?, nationality=?, residence_city=?, team_name=?, phone=?, email=?, guardian_name=?, guardian_phone=?, review_note=?, updated_at=? WHERE id=?')
     .run(fullName, dob.dateOfBirth, school, location.nationality, location.residenceCity, teamName, phone, email, guardianName, guardianPhone, note, nowISO(), id);
   logSeasonAudit(app.season_id, actor, 'Application edited', app.reference);
@@ -902,7 +925,12 @@ function seasonAnalytics(seasonId) {
 function exportApplicationsCsv(seasonId) {
   var rows = db.prepare("SELECT reference, full_name, date_of_birth, school, nationality, residence_city, phone, email, guardian_name, guardian_phone, team_name, status, payment_status, review_note, created_at FROM season_applications WHERE season_id = ? ORDER BY created_at DESC").all(seasonId);
   var header = ['reference','full_name','date_of_birth','school','nationality','residence_city','phone','email','guardian_name','guardian_phone','team_name','status','payment_status','review_note','created_at'];
-  function esc(v){ v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g,'""') + '"' : v; }
+  function esc(v){
+    v = String(v == null ? '' : v);
+    // Neutralise spreadsheet formula injection before quoting.
+    if (/^[=+\-@\t\r]/.test(v)) v = "'" + v;
+    return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g,'""') + '"' : v;
+  }
   var lines = [header.join(',')];
   for (var i=0;i<rows.length;i++){ var r=rows[i]; lines.push(header.map(function(k){ return esc(r[k]); }).join(',')); }
   return lines.join('\n');

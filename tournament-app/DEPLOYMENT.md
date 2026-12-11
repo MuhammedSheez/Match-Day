@@ -14,7 +14,7 @@ Matchday now does this on Vercel:
 
 Two extra safeguards keep that safe:
 
-- **Snapshots are encrypted before upload.** Every snapshot is sealed with AES-256-GCM, using a key derived from `SNAPSHOT_SECRET` (falling back to `BLOB_READ_WRITE_TOKEN`, then `VERCEL_OIDC_TOKEN`). A guessed or leaked blob URL only ever exposes ciphertext. Legacy plaintext snapshots are read once, replaced with an encrypted copy, and then deleted.
+- **Snapshots are encrypted before upload.** Every snapshot is sealed with AES-256-GCM, using a key derived from the dedicated `SNAPSHOT_SECRET`. A guessed or leaked blob URL only ever exposes ciphertext. Legacy plaintext snapshots are read once, replaced with an encrypted copy, and then deleted.
 - **Writes are serialised across instances.** A Blob-backed lock plus a refresh-before-write means a writer re-reads the newest snapshot under the lock before changing it. Reads fetch a unique, immutable snapshot path with a cache-busting query string, so stale CDN copies cannot roll the database back. If a snapshot is known to exist but cannot be read, the app fails closed instead of re-seeding the demo over real tournaments. The lock is released with an ETag-conditional delete before the response is sent, so a freeze after the response cannot leave it behind; a crashed writer's lock expires after 30 seconds and is taken over with a conditional delete that cannot remove a newer owner's lock.
 
 If an existing snapshot cannot be read, the app retries and then refuses to start rather than re-seeding the demo over real tournaments. A brand-new store (no snapshots) is seeded once.
@@ -28,7 +28,9 @@ Locally nothing changed: the app uses `data/matchday.db` directly and needs no n
 - `@vercel/blob` is listed in `package.json`.
 - The app detects `VERCEL=1` automatically and switches storage modes.
 
-Set `SNAPSHOT_SECRET` in **Settings → Environment Variables** to a long random value and redeploy. Keep it stable: it is the key that decrypts existing snapshots. Without it the app falls back to `BLOB_READ_WRITE_TOKEN`, which means rotating that token would make old snapshots unreadable. A dedicated `SNAPSHOT_SECRET` lets you rotate the Blob token safely.
+Set `SNAPSHOT_SECRET` in **Settings → Environment Variables** to a long random value and redeploy. Keep it stable: it is the key that decrypts existing snapshots. The app fails closed when a remote deployment has no dedicated snapshot secret, so rotating the Blob token cannot silently make old snapshots unreadable.
+
+Set `SEASON_HOST_CODE_HASH` to the SHA-256 hash of the private Season 01 host code, and set `SEASON_ADMIN_KEY` to a separate long random emergency key. Do not commit either secret or the raw host code. Production demo data seeding is disabled unless `SEED_DEMO=1` is explicitly set.
 
 ## Security model
 

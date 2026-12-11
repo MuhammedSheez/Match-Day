@@ -295,7 +295,9 @@ function toast(message, type = 'info') {
   const el = document.createElement('div');
   el.className = `toast ${type}`;
   const iconName = type === 'error' ? 'alert' : type === 'success' ? 'check' : 'spark';
+  el.setAttribute('role', type === 'error' ? 'alert' : 'status');
   el.innerHTML = `${icon(iconName, 't-icon')}<span>${esc(message)}</span>`;
+  toastRoot.setAttribute('aria-live', type === 'error' ? 'assertive' : 'polite');
   toastRoot.appendChild(el);
   setTimeout(() => {
     el.style.transition = 'opacity .25s ease, transform .25s ease';
@@ -392,13 +394,16 @@ function closeModal() {
 }
 
 function closeAllModals() {
+  let restoreTo = null;
   while (state.modals.length) {
     const entry = state.modals.pop();
     entry.el.remove();
+    if (entry.returnFocus && entry.returnFocus.isConnected) restoreTo = entry.returnFocus;
     if (typeof entry.cancel === 'function') entry.cancel();
   }
   app.inert = false;
   document.body.style.overflow = '';
+  if (restoreTo) restoreTo.focus({ preventScroll: true });
 }
 
 function confirmDialog({ title, message, confirmLabel = 'Confirm', tone = 'primary' }) {
@@ -737,7 +742,10 @@ function downloadICS(match, tournamentName) {
   setTimeout(() => URL.revokeObjectURL(link.href), 2000);
 }
 
-function bootScreen(message) {
+function bootScreen(message, compact = false) {
+  if (compact) {
+    return `<div class="boot-inline" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span><span>${esc(message)}</span></div>`;
+  }
   return `<div class="boot"><div class="boot-mark">M</div><p>${esc(message)}</p></div>`;
 }
 

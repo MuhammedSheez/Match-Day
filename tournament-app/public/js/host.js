@@ -111,7 +111,7 @@ function renderHostDashboard() {
       </div>
     </aside>
 
-    <main class="dash-main" id="main">
+    <main class="dash-main" id="main" tabindex="-1">
        <header class="dash-head">
          <div class="dash-title">
            <div class="dash-context"><span class="kicker">Host Portal</span><span class="badge">Private workspace</span></div>
@@ -149,8 +149,19 @@ function hostTabContent(view) {
 }
 
 function hostSeasonTab() {
-  setTimeout(() => { if (typeof renderHostSeasonAdmin === 'function') renderHostSeasonAdmin(); }, 0);
-  return `<section class="panel" id="host-season-wrap">${bootScreen('Loading Season 01 admin…')}</section>`;
+  return `<section class="panel" id="host-season-wrap">
+    <div class="panel-head" style="margin-bottom:14px">
+      <div><h2>Matchday Cup — Season 01</h2><p>Season 01 has its own private control board.</p></div>
+      <span class="badge">Separate board</span>
+    </div>
+    <div class="notice-box" style="margin-bottom:16px">
+      Applications, squads, captain codes, announcements and Season 01 settings live on the dedicated Season 01 host board. Tournament host codes cannot open it — use the Season 01 host code.
+    </div>
+    <div class="row gap-10 wrap">
+      <a class="btn btn-primary" href="#/season/season-01/host">${icon('trophy')} Open Season 01 host board</a>
+      <a class="btn btn-ghost" href="#/season/season-01">${icon('external')} View public Season 01 page</a>
+    </div>
+  </section>`;
 }
 
 function checkItemHTML({ done, title, sub, action }) {

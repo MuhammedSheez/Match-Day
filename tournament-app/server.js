@@ -8,6 +8,12 @@ const { seedDemo } = require('./seed');
 const domain = require('./domain');
 const season = require('./season');
 
+// A single malformed request must never take the whole server down. Log and
+// keep serving; the affected request already failed on its own.
+process.on('unhandledRejection', (reason) => {
+  console.error('[unhandledRejection]', reason);
+});
+
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -18,6 +24,9 @@ const SECURITY_HEADERS = {
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Resource-Policy': 'same-origin',
   'Content-Security-Policy': [
     "default-src 'self'",
     "script-src 'self'",
@@ -58,11 +67,16 @@ const AUTH_FAILURE_LIMIT = 12;
 const buckets = new Map();
 
 function clientIp(req) {
-  // Vercel sets x-real-ip at the edge. Prefer it, then the first forwarded hop.
-  const real = req.headers['x-real-ip'];
-  if (real) return String(real).trim();
-  const forwarded = req.headers['x-forwarded-for'];
-  if (forwarded) return String(forwarded).split(',')[0].trim();
+  // Only trust forwarding headers when we are actually behind a managed proxy.
+  // On a bare Node deployment these headers are attacker-controlled and would
+  // let a client rotate its identity to bypass the rate limiter.
+  const behindProxy = Boolean(process.env.VERCEL) || process.env.TRUST_PROXY === '1';
+  if (behindProxy) {
+    const real = req.headers['x-real-ip'];
+    if (real) return String(real).trim();
+    const forwarded = req.headers['x-forwarded-for'];
+    if (forwarded) return String(forwarded).split(',')[0].trim();
+  }
   return (req.socket && req.socket.remoteAddress) || 'unknown';
 }
 
@@ -85,6 +99,8 @@ function hit(key, windowMs) {
     for (const [entryKey, entry] of buckets) {
       if (entry.resetAt <= now) buckets.delete(entryKey);
     }
+    // Hard cap so a flood of spoofed identities cannot grow unbounded.
+    if (buckets.size > 20000) buckets.clear();
   }
   return bucket;
 }
@@ -136,6 +152,13 @@ function sendError(res, status, message) {
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (contentType && !contentType.split(';')[0].trim().includes('application/json')) {
+      const err = new Error('Request body must use application/json.');
+      err.status = 415;
+      reject(err);
+      return;
+    }
     let raw = '';
     let size = 0;
     req.on('data', (chunk) => {
@@ -172,34 +195,48 @@ function serveStatic(res, pathname) {
     res.end('Bad path');
     return;
   }
+  // A decoded NUL byte makes fs.readFile throw synchronously; reject it before
+  // it can escape the request listener as an unhandled rejection.
+  if (relative.includes('\u0000')) {
+    res.writeHead(400, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
+    res.end('Bad path');
+    return;
+  }
   const filePath = path.resolve(PUBLIC_DIR, relative);
   if (!filePath.startsWith(path.resolve(PUBLIC_DIR) + path.sep) && filePath !== path.join(path.resolve(PUBLIC_DIR), 'index.html')) {
     res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
     res.end('Forbidden');
     return;
   }
-  fs.readFile(filePath, (err, data) => {
-    if (err) {
-      if (err.code === 'ENOENT') {
-        // SPA fallback for extensionless paths
-        if (!path.extname(relative)) return serveStatic(res, '/');
-        res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Not found');
+  try {
+    fs.readFile(filePath, (err, data) => {
+      if (err) {
+        if (err.code === 'ENOENT') {
+          // SPA fallback for extensionless paths
+          if (!path.extname(relative)) return serveStatic(res, '/');
+          res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Not found');
+          return;
+        }
+        res.writeHead(500, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
+        res.end('Server error');
         return;
       }
-      res.writeHead(500, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
-      res.end('Server error');
-      return;
-    }
-    const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, {
-      ...SECURITY_HEADERS,
-      'Content-Type': MIME[ext] || 'application/octet-stream',
-      'Content-Length': data.length,
-      'Cache-Control': ['.html', '.js', '.css'].includes(ext) ? 'no-store' : 'public, max-age=3600'
+      const ext = path.extname(filePath).toLowerCase();
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': MIME[ext] || 'application/octet-stream',
+        'Content-Length': data.length,
+        'Cache-Control': ['.html', '.js', '.css'].includes(ext) ? 'no-store' : 'public, max-age=3600'
+      });
+      res.end(data);
     });
-    res.end(data);
-  });
+  } catch (err) {
+    if (!res.headersSent) {
+      res.writeHead(400, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bad path');
+    }
+  }
 }
 
 function viewFor(tournament, viewer = 'host', teamId = null) {
@@ -282,6 +319,8 @@ async function handleApi(req, res, url) {
 
   // --- Public: create tournament ---
   if (pathname === '/api/tournaments' && method === 'POST') {
+    const rl = hit('create-tournament:' + clientIp(req), 60 * 60 * 1000);
+    if (rl.count > 20) return sendError(res, 429, 'Too many tournaments created from this connection. Please wait and try again.');
     const body = await readBody(req);
     const created = domain.createTournament({ name: body.name, format: body.format });
     return sendJson(res, 201, {
@@ -301,6 +340,8 @@ async function handleApi(req, res, url) {
 
   // --- Public: captain joins with tournament code ---
   if (pathname === '/api/teams/join' && method === 'POST') {
+    const rl = hit('team-join:' + clientIp(req), 60 * 60 * 1000);
+    if (rl.count > 40) return sendError(res, 429, 'Too many team submissions from this connection. Please wait and try again.');
     const body = await readBody(req);
     const result = domain.joinTeam({
       publicCode: body.publicCode,
@@ -389,14 +430,21 @@ async function handleApi(req, res, url) {
   if (pathname === '/api/host/export' && method === 'GET') {
     const tournament = domain.requireHost(req);
     const teams = domain.getTeams(tournament.id);
+    const view = viewFor(tournament, 'host');
+    // The host code is the master secret for this tournament: never put it in
+    // a file the operator may forward or upload.
+    const safeTournament = Object.assign({}, tournament);
+    delete safeTournament.host_code;
+    const safeView = Object.assign({}, view, { tournament: Object.assign({}, view.tournament) });
+    delete safeView.tournament.hostCode;
     const payload = {
       exportedAt: domain.nowISO(),
-      tournament,
+      tournament: safeTournament,
       teams,
       venues: domain.getVenues(tournament.id),
       matches: domain.getMatches(tournament.id),
       activity: domain.getActivity(tournament.id, 100),
-      view: viewFor(tournament, 'host')
+      view: safeView
     };
     const body = JSON.stringify(payload, null, 2);
     res.writeHead(200, {
@@ -817,7 +865,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
 
   if (url.pathname === '/health') {
-    return sendJson(res, 200, { ok: true, storage: storageInfo() });
+    return sendJson(res, 200, { ok: true, storage: storageInfo().mode });
   }
 
   if (url.pathname.startsWith('/api/')) {
@@ -889,18 +937,38 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  serveStatic(res, url.pathname);
+  try {
+    serveStatic(res, url.pathname);
+  } catch (err) {
+    console.error('[static]', err);
+    if (!res.headersSent) {
+      res.writeHead(400, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bad request');
+    }
+  }
 });
 
 (async () => {
   try {
     await ready();
+    const hadSeason = Boolean(season.getSeasonBySlug(season.SEASON_SLUG));
     const seeded = seedDemo();
+    // Create the Season 01 record during boot rather than on a public GET, so
+    // reads never have to write (and survive serverless storage refreshes).
+    let seasonCreated = false;
+    if (!hadSeason) {
+      try {
+        season.ensureSeason();
+        seasonCreated = true;
+      } catch (err) {
+        console.error('[season] Could not create the Season 01 record at boot.', err);
+      }
+    }
     const info = storageInfo();
     // Only write at boot when there is something to migrate. Persisting on
     // every cold start would race another instance and could overwrite a
     // newer snapshot, so migration runs under the same lock as a normal write.
-    if (seeded || info.legacySnapshot || info.migrationNeeded) {
+    if (seeded || seasonCreated || info.legacySnapshot || info.migrationNeeded) {
       try {
         const release = await acquireLock();
         try {
@@ -919,7 +987,11 @@ const server = http.createServer(async (req, res) => {
       console.log(`\n  Matchday is running`);
       console.log(`  Local:   http://localhost:${PORT}`);
       console.log(`  Storage: ${storageInfo().mode}`);
-      console.log(`  Demo host code: DEMO-HOST   |   Public code: DEMO-CUP   |   Team code: LIONS\n`);
+      if (!process.env.VERCEL && process.env.NODE_ENV !== 'production') {
+        console.log(`  Demo host code: DEMO-HOST   |   Public code: DEMO-CUP   |   Team code: LIONS\n`);
+      } else {
+        console.log('');
+      }
     });
   } catch (err) {
     console.error('Matchday could not start.', err);
