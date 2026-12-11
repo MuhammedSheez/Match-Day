@@ -750,9 +750,9 @@ function bootScreen(message, compact = false) {
     </div>`;
   }
   return `<div class="boot" role="status" aria-live="polite">
-    <div class="loader-brand" aria-label="Matchday">
-      <span class="loader-logo-wrap"><img class="loader-logo" src="/favicon.svg" alt=""></span>
-      <span class="loader-wordmark">Matchday</span>
+    <div class="loader-brand brand" aria-label="Matchday">
+      <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS.ball}</svg></span>
+      <span>Matchday</span>
     </div>
     <div class="boot-copy">
       <span class="loader-slogan">Where Every Game Matters.</span>

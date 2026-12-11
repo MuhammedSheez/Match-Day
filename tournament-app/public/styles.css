@@ -3926,6 +3926,32 @@ tr.is-me td:first-child {
   }
 }
 
+/* The loader uses the exact same mark and wordmark as the site header. */
+.loader-brand.brand {
+  gap: 11px;
+  font-size: 1.05rem;
+}
+
+.loader-brand.brand .brand-mark {
+  animation: loader-mark-breathe 2.4s ease-in-out infinite;
+}
+
+.loader-brand.brand .brand-mark svg {
+  width: 21px;
+  height: 21px;
+}
+
+@keyframes loader-mark-breathe {
+  0%, 100% { transform: scale(0.97); }
+  50% { transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loader-brand.brand .brand-mark {
+    animation: none;
+  }
+}
+
 /* Refined loading screen -------------------------------------------------- */
 .boot {
   gap: 24px;
