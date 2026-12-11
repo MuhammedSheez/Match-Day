@@ -5,7 +5,7 @@
    ========================================================================== */
 
 const LANDING_SECTIONS = new Set(['features', 'how', 'demo', 'create', 'join']);
-const SPLASH_MIN_DURATION = 5200;
+const SPLASH_MIN_DURATION = 3200;
 const splashStartedAt = performance.now();
 let splashReleased = false;
 
